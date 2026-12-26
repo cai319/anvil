@@ -809,7 +809,7 @@ class WorkflowStepSummaryOut(RemediationReadFields):
 class RunWaitOut(BaseModel):
     """Display only. held describes this attempt, not global role availability."""
 
-    activity: Literal["idle", "reply", "delegation", "return", "subagent", "delivery"]
+    activity: Literal["idle", "reply", "delegation", "return", "subagent", "delivery", "output"]
     held: bool | None = None
 
 

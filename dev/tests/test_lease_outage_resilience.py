@@ -488,3 +488,23 @@ def test_stall_does_not_renew_lease_when_non_rs_probe_fails(
             harness, wid, step, run_id)
     finally:
         harness.close()
+
+
+@pytest.mark.parametrize("nudges,should_resume", [(3, True), (6, False)])
+def test_output_after_lease_outage_still_bounds_nudges(
+        tmp_path, monkeypatch, nudges, should_resume):
+    from types import SimpleNamespace
+    conn, wid = _step_env(tmp_path, monkeypatch, nudge_count=nudges)
+    try:
+        conn.execute("UPDATE runs SET status='suspended',suspend_kind='idle' WHERE id='R1'")
+        conn.commit()
+        orch = _Orch()
+        sched = Scheduler(str(tmp_path / "outage.db"), orch)
+        stamp = now_iso()
+        mgr = SimpleNamespace(enabled=True, status=lambda role: {},
+                              turn_output_at=lambda role, rid: stamp)
+        monkeypatch.setattr(sched, "_get_daemon", lambda: mgr)
+        sched._nudge_stalled(conn)
+        assert orch.pumped == ([("R1", "resume")] if should_resume else [])
+    finally:
+        conn.close()

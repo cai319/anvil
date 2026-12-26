@@ -15380,7 +15380,7 @@ export interface components {
              * Activity
              * @enum {string}
              */
-            activity: "idle" | "reply" | "delegation" | "return" | "subagent" | "delivery";
+            activity: "idle" | "reply" | "delegation" | "return" | "subagent" | "delivery" | "output";
             /** Held */
             held?: boolean | null;
         };

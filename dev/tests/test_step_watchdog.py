@@ -417,7 +417,8 @@ def test_flush_wake_persists_note_while_waiting_human(env):
     assert "C1" in note
 
 
-def test_flush_wake_requeues_step_in_retry_backoff(env):
+@pytest.mark.parametrize("loop_only", [False, True])
+def test_flush_wake_requeues_step_in_retry_backoff(env, loop_only):
     """A wake must not be consumed when advance would skip on next_retry_at."""
     from anvil.services import wake as wake_service
 
@@ -427,6 +428,10 @@ def test_flush_wake_requeues_step_in_retry_backoff(env):
         "UPDATE workflow_steps SET status='pending', run_id=NULL, "
         "next_retry_at=? WHERE workflow_id=? AND step_id='S1'",
         (future, wid))
+    if loop_only:
+        conn.execute("DELETE FROM workflow_steps WHERE workflow_id=?", (wid,))
+        assert conn.execute("UPDATE workflow_slices SET slice_kind='loop_slice' "
+                            "WHERE workflow_id=? AND slice_id='S1'", (wid,)).rowcount == 1
     conn.commit()
     req_id = wake_service.enqueue(
         conn, task_id="T1", role_slug="dev", workflow_id=wid, step_id="S1",
@@ -967,3 +972,140 @@ def test_probe_error_does_not_kill_run_or_block_sibling(env, monkeypatch):
     mgr.status.return_value = {"alive": False}
     sched._monitor(conn)
     assert orch.pumped[-1] == ("R1", "process_exit")
+
+
+@pytest.mark.parametrize("binding", ["canonical", "legacy", "replaced", "unbound"])
+def test_canonical_restart_and_orphan_cleanup_agree(env, binding):
+    conn, sched, orch, wid = env
+    conn.execute("UPDATE runs SET workflow_id=?,step_id='S1',suspend_kind='system_restart' "
+                 "WHERE id='R1'", (wid,))
+    if binding == "canonical":
+        conn.execute("DELETE FROM workflow_steps WHERE workflow_id=?", (wid,))
+    elif binding == "legacy":
+        conn.execute("DELETE FROM workflow_slices WHERE workflow_id=?", (wid,))
+    else:
+        conn.execute("UPDATE workflow_slices SET run_id=? WHERE workflow_id=?",
+                     ("other" if binding == "replaced" else None, wid))
+    conn.commit()
+    sched._resume_restarted_runs(conn)
+    sched._reap_orphaned_step_runs(conn)
+    valid = binding in ("canonical", "legacy")
+    assert orch.pumped == ([("R1", "resume")] if valid else [])
+    status = conn.execute("SELECT status FROM runs WHERE id='R1'").fetchone()[0]
+    assert status == ("suspended" if valid else "failed")
+
+
+def test_restart_owns_backoff_even_if_idle_watchdog_is_due(env):
+    conn, sched, orch, wid = env
+    conn.execute("UPDATE runs SET workflow_id=?,step_id='S1',suspend_kind='system_restart',"
+                 "recovery_count=1,ended_at=? WHERE id='R1'", (wid, now_iso()))
+    conn.commit()
+    sched._resume_restarted_runs(conn)
+    sched._nudge_stalled(conn)
+    assert not orch.pumped
+
+
+def test_only_current_output_can_extend_idle_inside_total_budget(env, monkeypatch):
+    from types import SimpleNamespace
+    conn, sched, orch, wid = env
+    conn.execute("UPDATE runs SET suspend_kind='idle' WHERE id='R1'")
+    conn.execute("UPDATE workflow_steps SET nudge_count=3 WHERE workflow_id=?", (wid,))
+    conn.commit()
+    stamp = now_iso()
+    manager = SimpleNamespace(enabled=True, status=lambda role: {},
+                              turn_output_at=lambda role, rid: stamp)
+    monkeypatch.setattr(sched, "_get_daemon", lambda: manager)
+    monkeypatch.setattr(config, "STEP_IDLE_NUDGE_SECONDS", 0)
+    sched._nudge_stalled(conn)
+    assert orch.pumped == [("R1", "resume")]
+    assert conn.execute("SELECT nudge_count FROM workflow_steps").fetchone()[0] == 4
+    # No new receipt since the last nudge. Don't keep renewing on old work.
+    sched._nudge_stalled(conn)
+    assert len(orch.pumped) == 1
+    assert conn.execute("SELECT status FROM workflow_steps").fetchone()[0] != "running"
+
+
+@pytest.mark.parametrize("nudges,recoveries,budget,enabled,expected", [
+    (3, 0, 6, True, "resume"),
+    (5, 0, 6, True, "resume"),
+    (6, 0, 6, True, "step_wake_budget_exhausted"),
+    (3, 1, 6, True, "step_wake_budget_exhausted"),
+    (3, 0, 6, False, "step_stalled"),
+    (3, 0, 0, True, "step_stalled"),
+])
+def test_idle_write_receipt_never_bypasses_total_budget(
+        env, monkeypatch, nudges, recoveries, budget, enabled, expected):
+    import json
+    from unittest.mock import Mock
+    from anvil.services.daemon import DaemonManager
+
+    conn, sched, orch, wid = env
+    monkeypatch.setattr(config, "STEP_IDLE_NUDGE_SECONDS", 0)
+    monkeypatch.setattr(config, "STEP_WAKE_BUDGET", budget)
+    monkeypatch.setattr(config, "STEP_WAKE_BUDGET_ENFORCE", enabled)
+    conn.execute("UPDATE workflow_steps SET nudge_count=?,recovery_count=? "
+                 "WHERE workflow_id=?", (nudges, recoveries, wid))
+    conn.execute("UPDATE runs SET status='running',workflow_id=?,step_id='S1' WHERE id='R1'", (wid,))
+    conn.commit()
+    mgr = DaemonManager(sched.db_path)
+    monkeypatch.setattr(sched, "_get_daemon", lambda: mgr)
+    monkeypatch.setattr(mgr, "_log", lambda *args: None)
+    role = mgr._role("dev")
+    role.current_run_id, role.current_task_id = "R1", "T1"
+    role.turn_output.begin("R1", role.proc_generation)
+    proc = role.proc = Mock(pid=1234567)
+    proc.poll.return_value = None
+    proc.wait.return_value = 0
+
+    def stream():
+        yield json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "w", "name": "Write"}]}}).encode()
+        yield json.dumps({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "w", "is_error": False}]}}).encode()
+        yield b'{"type":"result","is_error":false}'
+        sched._nudge_stalled(conn)
+        role.proc = None
+
+    proc.stdout = stream()
+    mgr._reader_loop(role)
+    assert orch.pumped == ([("R1", "resume")] if expected == "resume" else [])
+    row = conn.execute("SELECT nudge_count,failure_reason FROM workflow_steps").fetchone()
+    if expected == "resume":
+        assert row["nudge_count"] == nudges + 1
+    else:
+        assert row["failure_reason"] == expected
+
+
+def test_turn_receipt_needs_matching_success_and_expires_with_delivery():
+    from anvil.services.background_wait import TurnOutput
+    output = TurnOutput()
+    output.begin("r", 1)
+
+    def tool(name="Edit"):
+        output.observe("r", 1, {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": name, "id": "k"}]}}, None)
+
+    def result(key="k", error=False):
+        output.observe("r", 1, {"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": key, "is_error": error}]}}, None)
+
+    tool("Read")
+    result()
+    tool()
+    result("other")
+    result(error=True)
+    result()
+    assert not output.at("r", 1)
+    tool()
+    result()
+    assert output.at("r", 1)
+    assert not output.at("other", 1) and not output.at("r", 2)
+    output.observe("r", 1, {"type": "result", "is_error": True}, None)
+    assert not output.at("r", 1)
+    output.observe(None, 1, {"status": "failed"}, ("r", "agent"))
+    assert not output.at("r", 1)
+    output.observe(None, 1, {"status": "completed"}, ("r", "agent"))
+    assert output.at("r", 1)
+    output.begin("r", 1)
+    result()
+    assert not output.at("r", 1)

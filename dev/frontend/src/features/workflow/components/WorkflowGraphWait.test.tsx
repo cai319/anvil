@@ -25,6 +25,11 @@ it("changes the node label as background work completes without changing the ste
   expect(screen.getByText("等子任务").dataset.wait).toBe("delegation");
   rerender(graph({ activity: "reply", held: false }));
   expect(screen.getByText("等回复").dataset.wait).toBe("reply");
+  rerender(graph({ activity: "output", held: false }));
+  const output = screen.getByText("有输出 · 待唤醒");
+  expect(output.dataset.wait).toBe("output");
+  expect(output.title).toContain("尚未提交");
+  expect(output.title).toContain("未占用前台");
   rerender(graph({ activity: "idle", held: null }));
   expect(screen.getByText("等待唤醒").title).toContain("占用情况未知");
   rerender(graph());

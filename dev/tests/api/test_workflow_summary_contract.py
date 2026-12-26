@@ -338,9 +338,13 @@ async def test_summary_waits_follow_current_run_without_changing_scheduler(
                               ack=lambda: None, deadline=float("inf"))
 
         assert await waits() == {"r": {"activity": "idle", "held": False}}
+        role.turn_output.begin("r", role.proc_generation)
+        role.turn_output.observe(None, role.proc_generation, {"status": "completed"}, ("r", "a"))
+        assert await waits() == {"r": {"activity": "output", "held": False}}
         conn.execute("UPDATE mention_deliveries SET reply_required=1 WHERE id='m'")
         conn.commit()
         assert (await waits())["r"]["activity"] == "reply"
+        role.turn_output.begin("r", role.proc_generation)
         role.current_run_id = "r"
         role.busy = True
         # A stale writer cannot cover a suspended wait.
@@ -455,9 +459,13 @@ async def test_canonical_loop_wait_and_planning_hint_are_independent(client, app
             "INSERT INTO runs(id,role_slug,task_id,workflow_id,step_id,status,suspend_kind) "
             "VALUES ('loop-run','developer','T-CANON',?,?,'suspended','idle')", (wid, sid))
         assert conn.execute(
-            "UPDATE workflow_slices SET status='running',run_id='loop-run',subagent_hint=1 "
-            "WHERE workflow_id=? AND slice_id=?", (wid, sid)).rowcount == 1
+            "UPDATE workflow_slices SET status='running',run_id='loop-run',subagent_hint=1,"
+            "nudge_count=3,last_nudge_at=? "
+            "WHERE workflow_id=? AND slice_id=?", (OLD, wid, sid)).rowcount == 1
         conn.commit()
+        from anvil.services import workflow
+        step = next(s for s in workflow.get_workflow(conn, wid)["steps"] if s["step_id"] == sid)
+        assert (step.get("nudge_count"), step.get("last_nudge_at")) == (3, OLD)
         summary = (await client.get(f"{API}/workflows/{wid}/summary",
                                     headers=auth_headers())).json()
         assert summary["run_waits"]["loop-run"]["activity"] == "idle"

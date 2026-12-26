@@ -1550,6 +1550,7 @@ class DeliveryQueueMixin(DeliveryWriterMixin):
 
         r.busy = True
         r.busy_since = time.time()
+        r.turn_output.begin(item.run_id, r.proc_generation)
         r.background_wait.bind(item.run_id, r.proc_generation)
         r.current_run_id = item.run_id
         r.current_task_id = item.task_id

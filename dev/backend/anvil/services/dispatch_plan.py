@@ -193,6 +193,8 @@ def _slice_to_step_payload(row: Mapping, legacy: Mapping | None) -> dict:
         "source_step_id": data.get("source_step_id") or step.get("source_step_id"),
         "parent_slice_id": data.get("parent_slice_id") or step.get("parent_slice_id"),
         "recovery_count": _int(data.get("recovery_count")),
+        "nudge_count": _int(data.get("nudge_count")),
+        "last_nudge_at": data.get("last_nudge_at"),
         "failure_reason": data.get("failure_reason"),
         "next_retry_at": data.get("next_retry_at"),
         "failure_note": data.get("failure_note"),
