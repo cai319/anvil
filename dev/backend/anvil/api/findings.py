@@ -64,16 +64,6 @@ def _can_manage_reviewers(conn, auth: Auth, tid: str, task: dict) -> None:
         status_code=403, detail="only the planner, onboarding assistant or human can set reviewers")
 
 
-def _wake_finding_author(request: Request, conn, tid: str, author: str,
-                         message: str) -> None:
-    """唤醒 finding 作者；作者已被移出 reviewer 时回退到当前全部 reviewer。"""
-    roles = [author] if findings_service.is_reviewer(conn, tid, author) else []
-    if not roles:
-        roles = findings_service.reviewer_roles(conn, tid)
-    for role in roles:
-        _wake_finding_reviewer(request, conn, tid, role, message)
-
-
 def _wake_finding_reviewer(request: Request, conn, tid: str, role: str,
                            message: str) -> None:
     """唤醒 reviewer 处理问题板。专用 [anvil:findings] run，不落 REPLY_PROTOCOL。"""
@@ -363,9 +353,6 @@ def contest_finding(tid: str, fid: str, body: FindingDecisionIn, request: Reques
             conn, tid, fid, auth.role or "", body.note)
     except (LookupError, ConflictError, PermissionError) as exc:
         raise _conflict(exc, not_found=True)
-    _wake_finding_author(
-        request, conn, tid, finding["author_role"],
-        (body.note or "").strip() or "你的 finding 被其他 reviewer 提出异议，请复核。")
     _publish_finding(conn, tid, "contest", fid)
     return finding
 
@@ -420,8 +407,6 @@ def request_finding_changes(tid: str, fid: str, body: FindingDecisionIn, request
             conn, tid, fid, auth.role or "human", body.note)
     except (LookupError, ConflictError) as exc:
         raise _conflict(exc, not_found=True)
-    _wake_finding_author(request, conn, tid, finding["author_role"],
-                         (body.note or "").strip() or "请重新评估该 finding。")
     _publish_finding(conn, tid, "request_changes", fid)
     return finding
 
@@ -435,8 +420,6 @@ def reopen_finding(tid: str, fid: str, body: FindingDecisionIn, request: Request
             conn, tid, fid, auth.role or "human", body.note)
     except (LookupError, ConflictError) as exc:
         raise _conflict(exc, not_found=True)
-    _wake_finding_author(request, conn, tid, finding["author_role"],
-                         (body.note or "").strip() or "请重新评估该 finding。")
     _publish_finding(conn, tid, "reopen", fid)
     return finding
 

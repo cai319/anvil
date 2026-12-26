@@ -544,6 +544,26 @@ anvil workflow split-plans <wf> [--loop-item-id <id>] [--json]
   且角色必须在获批 workflow/roster 授权内并与 verifier 分离。
 - 发布是单事务：Cycles、Materials 与 Slices 一起出现，失败回滚无部分写入；重复提交/发布幂等。
 
+## 任务决策与复核
+
+Cindy 规划时把建议填入工作流草案的 [决策与复核安排](v1.89/QUALITY_REVIEWS.md)，由人工在提案里修改并一并批准。无需再逐条创建。`anvil quality create` 供执行期间临时补充事项使用。
+
+```bash
+anvil quality list --task T1 --json
+anvil quality create --task T1 --file decision.json
+anvil quality act Q1 respond --task T1 --version 2 --note "已按验收条款核对交付范围"
+```
+
+示例文件 `decision.json` 使用已绑定的角色标识。
+
+```json
+{"title":"确认交付范围","scope":"简报约定演示视频为可选项","mode":"delegated","owner_role":"pm"}
+```
+
+`delegated` 由获授权的角色直接决定，`specialist` 交给专业人员核实，`independent` 先收集判断，再从 `peer_roles` 按顺序选独立复核人。无合适人选时在收件箱请求指派。角色创建的是提案，需人工授权。专业核实与独立复核可以通过 `finding_id` 关联本任务草稿或退回的问题，`publisher_role` 指定当前有写入权限的提交人，默认沿用创建人。不会增加角色的看板写权限。
+
+仅使用 list 返回的本人 `actions`，操作需带最新版本与理由。authorize 批准提议，respond 给出本人判断，endorse 支持，return 退回，reopen 重新核实，cancel 取消提议或未解决的独立事项。对已关联的草稿或已退回的问题，只有人工可用 withdraw 同时撤回问题并结束复核，保留记录且不可重提。人工 assign 或 transfer 时加 `--role` 指定处理人或问题提交人。未获授权的提议不会阻塞任务，已生效的未决事项需在交付前解决。
+
 ## 5.2 问题板：`anvil finding`
 
 任务**创建时**启用问题板（`anvil task create --issue-board`）后，由任务 reviewer 在
@@ -569,9 +589,11 @@ anvil finding delete <fid> [--task <id>]
 - `--task` 默认取 `ANVIL_TASK_ID`；只有 `task_reviewers` 能写入，human 也不能代填。
 - `add` 默认保存草稿；`submit` 会校验全部必填字段（风险类型/严重等级/模块/函数/文件与行号/
   前置条件/推理链/风险描述/攻击路径/触发点/PoC 状态/技术证明/修复优先级/修复建议/置信度）。
-- 作者可在 human 处置前 `withdraw` 自己 submitted 的 finding（终态 `withdrawn`，
+- 未关联复核时，作者可在 human 处置前 `withdraw` 自己 submitted 的 finding（终态 `withdrawn`，
   不计入门禁）；reviewer 可用 `contest --note` 对他人 submitted finding 提异议并唤醒作者；
   作者在 `changes_requested` 后用 `resubmit` 重新提交。
+- 代提时先保存草稿，按[决策与复核](v1.89/QUALITY_REVIEWS.md)关联分析负责人和提交人。
+  新异议或受审内容变化会让旧判断失效。待分析和必要的独立复核完成后，由指定提交人提交。
 - `poc_status=provided` 时 `poc` 填可复现证明；`not_verified` / `not_applicable` 时
   `poc` 必须写明豁免原因。其余 finding 字段一律必填。
 - **空问题板自动放行（v1.87.7）**：启用问题板且 0 条有效 finding（排除 `withdrawn`）、
@@ -1060,7 +1082,7 @@ anvil invariants --db data/anvil.db --task-id T-123
 ## 12. 最小自检
 
 ```bash
-anvil --version             # 预期 anvil 1.89.0
+anvil --version             # 预期 anvil 1.89.1
 anvil -h                    # 命令总览与规则
 anvil task -h               # 任务动作与示例
 anvil task clarify -h       # 规划前简报草稿

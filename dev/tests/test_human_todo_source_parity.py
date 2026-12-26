@@ -166,3 +166,40 @@ def test_project_falls_back_for_unknown_sources_without_crashing():
     assert projection.item_id == "l1_gate:legacy-1"
     assert projection.inbox_kind == "l1_gate"
     assert projection.title == "legacy"
+
+
+def test_quality_review_inbox_follows_owner_action_reopen_and_removal():
+    """Sync may expire a missing review, but never resolves an active request."""
+    from anvil.services import quality_reviews
+
+    conn = connect(":memory:")
+    try:
+        seed_parity_fixture(conn)
+        key = ("quality_review", "Q1", "handle")
+
+        def cards():
+            ht.sync(conn)
+            return [item for item in inbox.collect(conn)["items"]
+                    if item["kind"] == "quality_review"]
+
+        card, = cards()
+        assert card["id"] == "quality_review:Q1"
+        assert card["meta"]["review_id"] == "Q1"
+        assert card["meta"]["status"] == "pending"
+        assert card["blocking"] is False
+        assert (card["actor"], card["actor_kind"]) == ("human", "human")
+        assert [item["todo_id"] for item in cards()] == [card["todo_id"]]
+        resolved = quality_reviews.act(
+            conn, "T-QUALITY", "Q1", "human", "respond", 1, "确认使用本月实际交付")
+        assert cards() == []
+        assert ht.get(conn, key).state.value == "resolved"
+        quality_reviews.act(
+            conn, "T-QUALITY", "Q1", "human", "reopen", resolved["version"], "修订统计范围")
+        reopened, = cards()
+        assert reopened["id"] == card["id"]
+        assert reopened["todo_id"] == card["todo_id"]
+        conn.execute("DELETE FROM quality_reviews WHERE id='Q1'")
+        assert cards() == []
+        assert ht.get(conn, key).state.value == "expired"
+    finally:
+        conn.close()

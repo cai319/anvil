@@ -588,7 +588,7 @@ def _blank_definition() -> dict:
 # 是临时工作。导入或保存模板时一律剥离，避免把历史子任务带进模板。
 _RUNTIME_TASK_KEYS = (
     "tasks", "delegations", "subtasks", "dispatches", "task_children",
-    "delegation_requests",
+    "delegation_requests", "quality_review_plan", "quality_review_refs",
 )
 
 
@@ -610,6 +610,8 @@ def create_template(conn: sqlite3.Connection, name: str, description: str = "",
         raise ConflictError("template name is required")
     definition = _strip_runtime_tasks(
         deepcopy(definition or _blank_definition()))
+    if origin_definition is not None:
+        origin_definition = _strip_runtime_tasks(origin_definition)
     layout = layout or {}
     now = now_iso()
     tid = new_id()
@@ -662,6 +664,7 @@ def save_draft(conn: sqlite3.Connection, tid: str, definition: dict,
         raise LookupError(tid)
     if template["status"] == "archived":
         raise ConflictError("template is archived")
+    definition = _strip_runtime_tasks(definition)
     existing_def = ((template.get("draft") or {}).get("definition")
                     or (template.get("published") or {}).get("definition") or {})
     if (existing_def.get("schema_version") == 2

@@ -1,3 +1,4 @@
+import { taskTabHref } from "../../../shared/domain/taskTab";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { PocJobsPanel } from "./PocJobsPanel";
@@ -384,7 +385,10 @@ export function FindingDrawer({ taskId, findingId, schema, trackerConfigured = f
         {finding && (
           <div className="finding-drawer-body">
             <div className="finding-meta-line">
-              <span>作者 {finding.author_role || "—"}</span>
+              <span>问题创建者 {finding.author_role || "—"}</span>
+              <a href={taskTabHref(taskId, "reviews") + "&finding=" + encodeURIComponent(finding.id)}>
+                查看或发起决策与复核
+              </a>
               <span>
                 更新 <time dateTime={finding.updated_at}>
                   {formatDateTime(finding.updated_at) || "—"}

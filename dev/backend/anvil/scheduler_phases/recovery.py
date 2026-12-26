@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 from .. import config, run_status, slo_metrics
 from ..services import context_preflight, context_window_policy, ledger, replies
-from ..services import run_delivery
+from ..services import finding_delivery, run_delivery
 from ..services import runs as runs_service
 from ..services import sandbox as sandbox_service
 from ..services import tasks as tasks_service
@@ -83,6 +83,10 @@ class RecoveryPhases:
             slice_key = run.get("cycle_key")
             attempts = int(run.get("recovery_count") or 0) + 1
             fc = str(run.get("failure_class") or "")
+            if finding_delivery.superseded(conn, run):
+                runs_service.mark_recovery_exhausted(conn, run["id"])
+                conn.commit()
+                continue
             # v1.81 #282: pinned planner run whose brief moved on must not be
             # requeued. Marking exhaustion here also prevents a second human
             # notification if the cold-wake path already stopped this run.
@@ -173,7 +177,8 @@ class RecoveryPhases:
                     slice_key=slice_key, stage=run.get("stage"),
                     # #338: inherit the workflow's fixed role map.
                     workflow_id=run.get("workflow_id"), step_id=run.get("step_id"),
-                    origin=run.get("origin") or "recovery")
+                    origin=run.get("origin") or "recovery",
+                    completion_policy=run.get("completion_policy"))
             elif run.get("wake_note"):
                 note = f"{run['wake_note']}\n{note}"
             runs_service.link_recovery_run(
@@ -201,7 +206,11 @@ class RecoveryPhases:
 
     def _pump_created(self, conn) -> None:
         rows = conn.execute(
-            "SELECT id, recovery_of_run_id FROM runs WHERE status='created'"
+            # Keep failed review pumps under the outbox's version check and
+            # retry clock. A generic created-run pump must not race its lease.
+            "SELECT id, recovery_of_run_id FROM runs r WHERE status='created' "
+            "AND NOT EXISTS (SELECT 1 FROM mention_deliveries d WHERE "
+            "d.task_id=r.task_id AND d.state IN ('pending','notified') AND d.wake_ref=r.id)"
         ).fetchall()
         queued = run_delivery.active_run_ids(conn)
         for r in rows:

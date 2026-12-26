@@ -47,6 +47,12 @@ export function InboxItemActions({
 }) {
   const raw = it.id.split(":", 2)[1];
   switch (it.kind) {
+    case "quality_review": {
+      if (!it.task_id) return null;
+      const review = it.meta?.review_id;
+      const href = taskTabHref(it.task_id, "reviews") + (review ? "&review=" + encodeURIComponent(review) : "");
+      return <a className="primary small button-like" href={href}>处理决策与复核</a>;
+    }
     case "review":
       return (
         <>
@@ -120,11 +126,18 @@ export function InboxItemActions({
       const blocked = blockers.length > 0;
       return (
         <>
-          <button className="primary small" disabled={disabled || blocked}
-            title={blocked ? roleBlockerText(blockers) : undefined}
-            onClick={() => { void approveDraftItem(it, raw); }}>
-            {draftApproveLabel(it.meta)}
-          </button>
+          {it.meta?.draft_kind === "workflow" && it.task_id ? (
+            <a className="button-like primary small"
+              href={taskTabHref(it.task_id, "chat") + "&draft=" + encodeURIComponent(raw)}>
+              评审并批准
+            </a>
+          ) : (
+            <button className="primary small" disabled={disabled || blocked || it.meta?.draft_kind === "workflow"}
+              title={blocked ? roleBlockerText(blockers) : undefined}
+              onClick={() => { void approveDraftItem(it, raw); }}>
+              {draftApproveLabel(it.meta)}
+            </button>
+          )}
           <button className="small danger" disabled={disabled}
             onClick={() => { void rejectDraftItem(it, raw); }}>驳回</button>
           {it.meta?.draft_kind === "workflow" && (

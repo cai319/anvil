@@ -1,4 +1,4 @@
-# v1.8x 兼容性矩阵（Anvil 1.89.0）
+# v1.8x 兼容性矩阵（Anvil 1.89.1）
 
 本文列出 v1.8x 相对 v1.7x 的数据库、API、CLI、事件、Manifest 与迁移差异。
 规范依据：v1.8x spec 第 4.13 节与附录 E/F；实现以本仓库代码为准。
@@ -62,7 +62,7 @@
 | `definition_schema_version` | `2` |
 | `api_version` | `v1.8x` |
 | `event_schema_version` | `2` |
-| `build_version` | 当前构建版本（`anvil.version.VERSION`，随发布更新；当前为 `1.89.0`） |
+| `build_version` | 当前构建版本（`anvil.version.VERSION`，随发布更新；当前为 `1.89.1`） |
 | `conversion_required` | v4/更早为 `true`；v5 为 `false` |
 | `conversion_status` | `requires-1.8x-conversion` / `up-to-date` |
 | `migration_state` | schema/migration registry 状态：`up_to_date` / `pending` / `failed` / `requires_conversion` / `newer` |
@@ -296,12 +296,18 @@ gating/auto_pass/human_complete/review_ready/final_summary 字段与 `ReviewIn` 
 
 ### 2.13 v1.89.0 工作流调度与审批
 
-历史票 #467 已关闭。[#513](https://github.com/cai319/anvil/issues/513) 接管剩余 40 项旧名登记，最晚到 1.89.1 失效。正式发布 1.89.0 前须先清理并验收。按[生产复核手册](migration-v1.8x.md#v189)在隔离副本验证，未通过前保留原服务。
+历史票 #467 已关闭。[#513](https://github.com/cai319/anvil/issues/513) 接管剩余 40 项旧名登记，允许 1.89.1 兼容构建合入 release/v1.89，登记到 1.89.2 失效。正式发布前须先清理并验收。按[生产复核手册](migration-v1.8x.md#v189)在隔离副本验证，未通过前保留原服务。
 
 - API 保持 v1.8x，事件版本保持 2，数据库保持 schema 5。首次连接补建 workflow_schedule 及相关触发器，重启时重新检查活动工作流。调度版本只表示输入可能变化，不能当作审批或派发许可。
 - 新建工作流的高风险和不可逆决定需要人工参与。历史工作流保留原有绑定。拆分计划只在对应工作流和 Cycle 内消费依赖。
 - 旧 Step 与标准 Slice 并存时，已提交的审核门优先按标准 Slice 读取。仅有旧 Step 的历史库保留回退读取。详见[版本说明](v1.89.0-release.md)。
 
+
+### 2.14 v1.89.1 工作流提案与角色投递
+
+- API 仍为 v1.8x。没有复核安排的工作流沿用原批准请求。审批含安排的草案时，提交单个草案 ID、当前 `expected_draft_revision` 和确认后的 `quality_review_plan`。显式空数组会移除已有安排。遇到版本冲突时，重新读取提案并核对后再提交。
+- 已决定事项通过 `quality_review_refs` 关联同任务内的具体版本。旧问题保留原有归属和权限。旧程序无法执行新版复核要求，见[回退说明](operations.md#v189-upgrade)。
+- 持久角色投递使用独立写入和超时检查。管道写完不能证明代理已完成工作，恢复前核实实际副作用。参见[投递与调度活性设计](v1.89/DELIVERY-1.89.1.md)。
 
 ## 3. CLI
 

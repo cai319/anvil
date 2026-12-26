@@ -26,6 +26,8 @@ import { useWorkflowTemplatesWorkspace } from "./useWorkflowTemplatesWorkspace";
 const v2Draft = {
   schema_version: 2,
   tags: ["audit"],
+  quality_review_plan: [{ mode: "specialist", owner_role: "scope-splitter", title: "核实范围", scope: "确认交付清单" }],
+  quality_review_refs: [{ id: "review-1", version: 2 }],
   meeple_slots: [
     { meeple_key: "meeple_lead", label: "审查负责人" },
     { meeple_key: "meeple_verifier", label: "独立复核" },
@@ -135,6 +137,8 @@ describe("useWorkflowTemplatesWorkspace Template draft editing", () => {
     const saved = apiMocks.updateDraft.mock.calls[0][1].tree;
     expect(saved.schema_version).toBe(2);
     expect(saved.tags).toEqual(["audit"]);
+    expect(saved.quality_review_plan).toEqual(v2Draft.quality_review_plan);
+    expect(saved.quality_review_refs).toEqual(v2Draft.quality_review_refs);
     expect(saved.meeple_role_binding).toEqual({
       meeple_lead: "scope-splitter",
       meeple_verifier: "vuln-verifier",

@@ -1,5 +1,4 @@
 import { SubagentHint } from "../../../workflow/components/SubagentHint";
-import { runWaitPresentation } from "../../../../shared/domain/runWait";
 import { memo } from "react";
 import { Icon } from "../../../../shared/ui/Icon";
 import {
@@ -8,6 +7,7 @@ import {
   blockedReasonPresentation,
   cyclePhaseLabel,
   executionStatusBadge,
+  groupWait,
   cycleCardTitle,
   entrySliceLabel,
   isEntrySlice,
@@ -30,14 +30,13 @@ function IdChip({ label, value }: { label: string; value: string }) {
   );
 }
 
-function StatusChip({ slice }: { slice: ExecutionSliceView }) {
-  if (slice.runWait && slice.status === "running" && !slice.waitingForHuman) {
-    const wait = runWaitPresentation(slice.runWait);
-    return <span className={`status tone-${wait.tone}`} data-wait={wait.marker}
-      title={wait.title}>{wait.label}</span>;
-  }
-  const meta = executionStatusBadge(slice.status);
-  return <span className={`status tone-${meta.tone}`}>{meta.label}</span>;
+function StatusChip({ item }: { item: ExecutionSliceView | ExecutionCycleView }) {
+  const wait = item.status === "running" && !item.waitingForHuman
+    ? groupWait("slices" in item ? item.slices : [item])
+    : undefined;
+  const meta = wait ?? executionStatusBadge(item.status);
+  return <span className={`status tone-${meta.tone}`} data-wait={wait?.marker}
+    title={wait?.title}>{meta.label}</span>;
 }
 
 function WaitBadge({ wait }: {
@@ -89,7 +88,7 @@ const SliceRow = memo(function SliceRow(
         <span className="exec-slice-name mono">{sliceCardTitle(slice)}</span>
         {entry && <span className="badge exec-entry-badge">入口 Slice</span>}
         {slice.subagentHint && <SubagentHint />}
-        <StatusChip slice={slice} />
+        <StatusChip item={slice} />
         {slice.reworkInProgress && (
           <span className="badge wf-rework"
             title={`rework_round: ${slice.reworkRound} · last_cause: ${slice.lastCause ?? "-"}`}>
@@ -151,7 +150,6 @@ const SliceRow = memo(function SliceRow(
 const CycleCard = memo(function CycleCard(
   { cycle }: { cycle: ExecutionCycleView },
 ) {
-  const meta = executionStatusBadge(cycle.status);
   const entryId = cycle.entrySliceId;
   return (
     <article className="exec-cycle-card" data-testid="exec-cycle-card"
@@ -161,7 +159,7 @@ const CycleCard = memo(function CycleCard(
           {cycleCardTitle(cycle)}
         </span>
         <IdChip label="cycle_id" value={cycle.cycleId} />
-        <span className={`status tone-${meta.tone}`}>{meta.label}</span>
+        <StatusChip item={cycle} />
         {cycle.reworkInProgressCount > 0 && (
           <span className="badge wf-rework">
             {reworkProgressLabel(cycle.reworkRound)}

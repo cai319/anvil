@@ -869,12 +869,15 @@ function waitMeta(step: DisplayStepLike | null | undefined, ids?: Set<string>) {
 }
 
 // A sleeping sibling cannot turn an active parallel group gray.
-function groupWait(slices: readonly DisplayStepLike[] | null | undefined,
-  current: DisplayStepLike | null | undefined, ids?: Set<string>) {
+export function groupWait(
+  slices: readonly Pick<DisplayStepLike, "step_id" | "status" | "runWait">[] | null | undefined,
+  current?: DisplayStepLike | null, ids?: Set<string>,
+): WorkflowDisplayStatusMeta | undefined {
   const running = slices?.filter(s => s.status === "running") ?? [];
   if (!running.length) return waitMeta(current, ids);
   const waits = running.map(s => waitMeta(s, ids));
-  const active = waits.find(w => w?.marker === "subagent");
+  const active = waits.find(w => w?.marker === "subagent")
+    ?? waits.find(w => w?.marker === "delivery");
   if (active) return active;
   if (waits.some(w => !w)) return;
   return waits.find(w => w?.marker === "held")

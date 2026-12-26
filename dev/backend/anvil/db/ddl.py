@@ -1067,6 +1067,43 @@ CREATE TABLE IF NOT EXISTS task_finding_boards (
     updated_at   TEXT NOT NULL
 );
 
+-- Task-level quality decisions are opt-in, also available without an issue board.
+CREATE TABLE IF NOT EXISTS quality_reviews (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    mode TEXT NOT NULL CHECK(mode IN ('delegated','specialist','independent')),
+    owner_role TEXT NOT NULL,
+    peer_roles TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    finding_id TEXT,
+    publisher_role TEXT,
+    status TEXT NOT NULL,
+    assignee TEXT,
+    version INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_quality_task ON quality_reviews(task_id,status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_quality_link ON quality_reviews(task_id,finding_id)
+    WHERE finding_id IS NOT NULL AND status NOT IN ('proposed','cancelled');
+CREATE TABLE IF NOT EXISTS workflow_quality_reviews (
+    workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
+    review_id TEXT NOT NULL UNIQUE REFERENCES quality_reviews(id) ON DELETE CASCADE,
+    PRIMARY KEY(workflow_id, review_id)
+);
+CREATE TABLE IF NOT EXISTS quality_review_history (
+    review_id TEXT NOT NULL REFERENCES quality_reviews(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    note TEXT NOT NULL,
+    at TEXT NOT NULL,
+    assigned_to TEXT,
+    snapshot TEXT,
+    PRIMARY KEY (review_id,version)
+);
+
 CREATE TABLE IF NOT EXISTS task_findings (
     id               TEXT PRIMARY KEY,
     task_id          TEXT NOT NULL,

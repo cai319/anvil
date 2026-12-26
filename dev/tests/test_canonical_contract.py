@@ -334,7 +334,8 @@ def test_v189_compatibility_is_bounded_and_blocks_promotion():
                if entry["remove_in"] == "#513"]
     assert len(entries) <= 40
     assert "#467" in registry["removal_policy"]["retired_tickets"]
+    assert not contract_audit.audit_removal_policy(registry, current_version="1.89.1")
     assert any(f.name == "#513" for f in contract_audit.audit_removal_policy(
-        registry, for_release=True))
-    expired = contract_audit.audit_removal_policy(registry, current_version="1.89.1")
+        registry, current_version="1.89.1", for_release=True))
+    expired = contract_audit.audit_removal_policy(registry, current_version="1.89.2")
     assert sum("#513 expired" in f.detail for f in expired) == len(entries)

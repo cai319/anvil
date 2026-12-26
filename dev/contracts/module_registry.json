@@ -137,6 +137,7 @@
       "description": "Periodic scheduler tick composed of focused phases.",
       "paths": [
         "backend/anvil/scheduler.py",
+        "backend/anvil/scheduler_watchdog.py",
         "backend/anvil/scheduler_dirty.py",
         "backend/anvil/scheduler_phases"
       ]

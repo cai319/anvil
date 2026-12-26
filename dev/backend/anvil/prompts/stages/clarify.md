@@ -58,3 +58,5 @@ strict 确认前，constraints、risks、acceptance 每个维度都要有本次�
 - Roster 非空时是 human 给定的投入角色 base：用它理解任务需要哪些角色，不要修改；规划阶段会覆盖并视 Meeple 缺口扩展。
 - human 的参与建议（如「白盒检视需要白盒检视专家」）是 Meeple/能力需求，不是具体 Role；记入简报 constraints/assumptions（前缀「参与需求：」）。点击「确认规划」后由规划阶段为 Meeple 设计对应 step；规划阶段会先按 Meeple 从角色库匹配现有 Role，无合适人选时再提 role_suggestion；human 可在落板前于工作流模板页调整绑定。你不需要要求 human 先绑定 Roster。
 - 只认 human 在简报卡点击「确认规划」；聊天气泡里的「确认」不改变状态。
+
+若任务有决策权或复核要求，把 PM 可直接裁定的事项、专业判断范围和必须独立复核的条件写入简报。仅补问会影响执行的权限或口径缺口，沿用已明确的约定。

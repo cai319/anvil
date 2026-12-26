@@ -8,7 +8,7 @@
 
 任务创建、生命周期、澄清简报、工作流、委派/派遣、问题板与时间线。
 
-- Operations: 81
+- Operations: 84
 
 ## State transitions
 
@@ -3468,6 +3468,220 @@ Success status: `201`, content type `application/json`, schema `PlannerRunOut`
   "run": "string",
   "draft_id": "draft-1",
   "draft_kind": "string"
+}
+```
+
+#### Errors
+
+| Status | Schema | Description |
+|---|---|---|
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
+
+### `GET /api/v1/tasks/{tid}/quality-reviews` — List Quality Reviews
+
+- Operation ID: `list_quality_reviews_api_v1_tasks__tid__quality_reviews_get`
+- Tags: `tasks`
+- **Idempotency**: **Safe / idempotent (HTTP readonly)** — HTTP GET 是只读安全请求，重复调用不改变状态。
+
+#### Parameters
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `tid` | path | yes | `string` | - |
+
+#### Request
+
+No request body.
+
+#### Response
+
+Success status: `200`, content type `application/json`, schema `QualityReviewList`
+
+**Response example**
+
+```json
+{
+  "items": [
+    {
+      "id": "item-1",
+      "task_id": "task-1",
+      "title": "Example",
+      "scope": "string",
+      "mode": "delegated",
+      "owner_role": "string",
+      "peer_roles": [
+        "string"
+      ],
+      "publisher_role": "string",
+      "finding_id": "finding-1",
+      "created_by": "string",
+      "status": "scheduled",
+      "assignee": "string",
+      "version": 1,
+      "actions": [
+        "authorize"
+      ],
+      "history": [
+        {
+          "actor": "string",
+          "action": "string",
+          "note": "string",
+          "at": "string",
+          "assigned_to": "string"
+        }
+      ]
+    }
+  ],
+  "roles": [
+    "string"
+  ]
+}
+```
+
+#### Errors
+
+| Status | Schema | Description |
+|---|---|---|
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
+
+### `POST /api/v1/tasks/{tid}/quality-reviews` — Create Quality Review
+
+- Operation ID: `create_quality_review_api_v1_tasks__tid__quality_reviews_post`
+- Tags: `tasks`
+- **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
+
+#### Parameters
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `tid` | path | yes | `string` | - |
+
+#### Request
+
+Request body: **required**, content type `application/json`, schema `ReviewRequest`
+
+**Request example**
+
+```json
+{
+  "title": "Example",
+  "scope": "string",
+  "mode": "delegated",
+  "owner_role": "string",
+  "peer_roles": [
+    "string"
+  ],
+  "publisher_role": "string"
+}
+```
+
+#### Response
+
+Success status: `200`, content type `application/json`, schema `QualityReview`
+
+**Response example**
+
+```json
+{
+  "id": "item-1",
+  "task_id": "task-1",
+  "title": "Example",
+  "scope": "string",
+  "mode": "delegated",
+  "owner_role": "string",
+  "peer_roles": [
+    "string"
+  ],
+  "publisher_role": "string",
+  "finding_id": "finding-1",
+  "created_by": "string",
+  "status": "scheduled",
+  "assignee": "string",
+  "version": 1,
+  "actions": [
+    "authorize"
+  ],
+  "history": [
+    {
+      "actor": "string",
+      "action": "string",
+      "note": "string",
+      "at": "string",
+      "assigned_to": "string"
+    }
+  ]
+}
+```
+
+#### Errors
+
+| Status | Schema | Description |
+|---|---|---|
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
+
+### `POST /api/v1/tasks/{tid}/quality-reviews/{rid}/actions` — Act On Quality Review
+
+- Operation ID: `act_on_quality_review_api_v1_tasks__tid__quality_reviews__rid__actions_post`
+- Tags: `tasks`
+- **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
+
+#### Parameters
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `tid` | path | yes | `string` | - |
+| `rid` | path | yes | `string` | - |
+
+#### Request
+
+Request body: **required**, content type `application/json`, schema `ReviewAction`
+
+**Request example**
+
+```json
+{
+  "version": 1,
+  "action": "authorize",
+  "note": "string",
+  "role": "string"
+}
+```
+
+#### Response
+
+Success status: `200`, content type `application/json`, schema `QualityReview`
+
+**Response example**
+
+```json
+{
+  "id": "item-1",
+  "task_id": "task-1",
+  "title": "Example",
+  "scope": "string",
+  "mode": "delegated",
+  "owner_role": "string",
+  "peer_roles": [
+    "string"
+  ],
+  "publisher_role": "string",
+  "finding_id": "finding-1",
+  "created_by": "string",
+  "status": "scheduled",
+  "assignee": "string",
+  "version": 1,
+  "actions": [
+    "authorize"
+  ],
+  "history": [
+    {
+      "actor": "string",
+      "action": "string",
+      "note": "string",
+      "at": "string",
+      "assigned_to": "string"
+    }
+  ]
 }
 ```
 

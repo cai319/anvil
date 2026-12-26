@@ -52,9 +52,13 @@ class SsePayload(BaseModel):
 class ConnectedPayload(SsePayload):
     """Handshake sent first on every (re)connect."""
 
+    stalled_phase: str | None = None
+
 
 class TickPayload(SsePayload):
     """Scheduler heartbeat; consumers treat it as a coarse refresh signal."""
+
+    stalled_phase: str | None = None
 
 
 class TaskEventPayload(SsePayload):

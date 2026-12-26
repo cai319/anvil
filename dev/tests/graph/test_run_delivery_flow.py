@@ -37,6 +37,12 @@ def _restore_manager():
     daemon_service.bind_manager(original)
 
 
+def _settle(role):
+    flight = role.pending_write
+    if flight is not None:
+        assert flight.done.wait(5)
+
+
 def _setup(env, monkeypatch):
     monkeypatch.setattr(nodes, "_persistent_session", lambda conn, eff: {"ok": True})
     mgr = daemon_service.DaemonManager(env["db_path"], enabled=False)
@@ -164,6 +170,7 @@ def test_busy_ticks_do_not_repump_or_render_until_turn_end(\
     assert counters["project"] == [run["id"]]
     assert len(counters["spawn"]) == 1
     assert pumps == [(run["id"], "wake")]
+    _settle(role_state)
     sent = role_state.proc.stdin.getvalue().decode("utf-8")
     assert "running" not in sent or True
     delivered = open_run(env, run["id"])
@@ -229,6 +236,7 @@ def test_restart_restores_persisted_queue_without_duplicate_delivery(
     assert counters2["resolve"] == [run["id"]]
     assert counters2["prompt"] == [run["id"]]
     assert len(counters2["spawn"]) == 1
+    _settle(restored)
     delivered = open_run(env, run["id"])
     assert delivered["status"] == "running"
     assert delivered["native_session_id"] == "rs:dev"
@@ -277,6 +285,7 @@ def test_latest_wake_note_and_coalesced_wake_preserved_while_queued(
     finally:
         conn.close()
     assert counters["prompt"] == [run["id"]]
+    _settle(role_state)
     sent = role_state.proc.stdin.getvalue().decode("utf-8")
     assert "LATEST-NOTE" in sent
 
@@ -452,6 +461,7 @@ def test_queued_system_restart_run_does_not_consume_recovery_budget(
         pumps.append((rid, event)), orig_pump(db, rid, event, payload or {}))[1]
     Scheduler(env["db_path"], env["orch"], daemon=mgr2).tick_once()
     assert pumps == []
+    _settle(role_state)
     row = open_run(env, run["id"])
     assert row["status"] == "running"
     assert row["native_session_id"] == "rs:dev"

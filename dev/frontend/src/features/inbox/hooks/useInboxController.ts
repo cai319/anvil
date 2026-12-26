@@ -11,7 +11,6 @@ import { loadPhase } from "../../../shared/data/loadState";
 import { useLoader } from "../../../shared/data/useLoader";
 import { useMutationGuard } from "../../../shared/data/useMutationGuard";
 import { classifyActionFailure } from "../../../shared/domain/actionOutcomes";
-import { WORKFLOW_RESTART_CONFIRMATION, WORKFLOW_RESTART_REASON } from "../../../shared/domain/workflowRestart";
 import { useLiveRefresh } from "../../../shared/live/useLiveRefresh";
 import { confirmDialog, promptDialog } from "../../../shared/ui/dialogs";
 import { useNow } from "../../../shared/ui/time";
@@ -239,21 +238,8 @@ export function useInboxController(): InboxController {
       await showResult(result);
       return;
     }
-    if (meta?.draft_kind === "workflow" && meta.running_workflow) {
-      const ok = await confirmDialog({
-        ...WORKFLOW_RESTART_CONFIRMATION,
-        title: `终止第 ${meta.running_execution_no || 1} 次执行并重新开始？`,
-      });
-      if (!ok) return;
-      const reason = await promptDialog(WORKFLOW_RESTART_REASON);
-      if (reason === null) return;
-      const result = await act(item.id, () => api.approveDraft([raw], {
-        restart_running: true,
-        restart_reason: reason.trim() || undefined,
-      }));
-      await showResult(result);
-      return;
-    }
+    // Workflow approval requires the reviewed draft and its revision from the task panel.
+    if (meta?.draft_kind === "workflow") return;
     const result = await act(item.id, () => api.approveDraft([raw]));
     await showResult(result);
   }, [act]);

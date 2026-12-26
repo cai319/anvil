@@ -65,7 +65,7 @@ In **任务大厅** (Tasks), choose **新建任务** (New task). Try this reques
 
 > Build a local page with five fictional orders. Filter by status and export only matching rows as CSV. Preserve Chinese characters and commas. Exclude customer contact details. Provide the page, a sample export and independent test results.
 
-Answer Cindy’s questions. Check the brief and use **收件箱** (Inbox) to approve any role proposals and the workflow. Open **工作流** (Workflow) to see dependencies and **交付件** (Deliverables) to check the files. Compare the exported rows with the filtered list before accepting.
+Answer Cindy’s questions. Check the brief and use **收件箱** (Inbox) to approve any role proposals and the workflow. If the proposal includes **决策与复核** (Decisions and reviews), check who will compare the CSV with the filtered orders. You can change the reviewer and choose to start the check when the workflow finishes. Open **工作流** (Workflow) to see dependencies and **交付件** (Deliverables) to check the files. Compare the exported rows with the filtered list before accepting.
 
 ## Stop, update or remove
 

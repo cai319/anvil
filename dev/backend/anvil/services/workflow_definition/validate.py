@@ -972,12 +972,16 @@ def validate_definition(conn: sqlite3.Connection, definition: dict, *,
     loop 阶段都必须显式带 subagent_hint，禁止静默省略。
     """
     from .. import template_workflow
+    from ..quality_reviews import validate_plan_refs
+    validate_plan_refs(conn, task_id, definition)
     if template_workflow.is_template_draft(definition):
         template_workflow.compile_workflow_draft(
             conn, definition, source_task=task_id, created_by="system",
             require_subagent_decisions=require_subagent_decisions,
             enforce_role_coverage=False)
         return
+    from .. import workflow_quality
+    workflow_quality.validate(conn, definition)
     reject_legacy_cycle_sources(definition)
     definition = normalize_definition(conn, definition)
     validate_accepts_task_definition(definition)

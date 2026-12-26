@@ -13,6 +13,7 @@ export interface ConnectedPayload {
   slice_id?: string | null;
   run_id?: string | null;
   attempt_id?: string | null;
+  stalled_phase?: string | null;
   [key: string]: unknown;
 }
 
@@ -24,6 +25,7 @@ export interface TickPayload {
   slice_id?: string | null;
   run_id?: string | null;
   attempt_id?: string | null;
+  stalled_phase?: string | null;
   [key: string]: unknown;
 }
 

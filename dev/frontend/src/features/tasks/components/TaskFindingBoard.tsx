@@ -644,7 +644,7 @@ export function TaskFindingBoard({
                     {f.external_id && (
                       <span className="finding-tag finding-external-badge">外部 #{f.external_id}</span>
                     )}
-                    <span className="muted">by {f.author_role} · {formatDateTime(f.updated_at)}</span>
+                    <span className="muted">创建者 {f.author_role} · {formatDateTime(f.updated_at)}</span>
                   </span>
                 </span>
                 <span className="finding-card-arrow" aria-hidden="true">›</span>

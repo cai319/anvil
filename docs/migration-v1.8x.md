@@ -173,7 +173,7 @@ anvil migrate-1.8x --from anvil-v4.db --to anvil-v5.db \
 - `workflow_steps` 兼容投影、`slice_key` 等镜像列、legacy v1 模板字段/别名与
   offline 迁移读取层仍保留为只读/兼容面，待迁移对账完成后再按
   `bootstrap → expand → migrate → contract` 的 `contract` 阶段删除；当前由
-  [#513](https://github.com/cai319/anvil/issues/513) 跟踪，正式发布 1.89.0 前须完成。
+  [#513](https://github.com/cai319/anvil/issues/513) 跟踪，正式发布 v1.89 系列前须完成。
 - 删除前必须先做离线备份并确认 `reconcile_execution_expand`（或迁移报告中的
   `logical_digest`/relationships）无漂移；contract 步骤是单向不可逆的，不能与
   回退到 1.7x/v4 混用。回滚到 #494 之前的构建时，已被拒绝的旧环境变量会被旧
@@ -182,7 +182,7 @@ anvil migrate-1.8x --from anvil-v4.db --to anvil-v5.db \
 <a id="v189"></a>
 ## 8. v1.89 候选版本的生产数据复核
 
-**当前暂停切换。** 兼容构建可以合入 release/v1.89。#513 的集成登记最晚在 1.89.1 失效。保留现有服务和旧库，不把演练副本接到生产进程。下述工具适用于已有 schema 5 的库。schema 4 仍按前文离线转换。
+**当前暂停切换。** 仅允许 1.89.1 兼容构建合入 release/v1.89。#513 的集成登记在 1.89.2 失效，正式发布仍被阻止。保留现有服务和旧库，不把演练副本接到生产进程。下述工具适用于已有 schema 5 的库。schema 4 仍按前文离线转换。
 
 ### 正式发布检查
 

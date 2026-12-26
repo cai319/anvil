@@ -1183,6 +1183,8 @@ def _finalize_if_done(conn: sqlite3.Connection, wid: str,
                     fields={"finished_at": now}, now=now):
                 conn.rollback()
                 return
+            from . import workflow_quality
+            workflow_quality.finish(conn, wid)
             ledger.emit(
                 conn, "execution.finished", task_id=wf["task_id"], workflow_id=wid,
                 execution_no=wf.get("execution_no"), actor_type="system",

@@ -685,6 +685,7 @@ class RuntimeProcessMixin:
                         break
                     if r.proc is not proc:
                         return
+                    self._wait_for_delivery(r, proc)
                     self._on_turn_result(r, ev, proc=proc)
                 elif etype == "assistant":
                     msg = ev.get("message")
@@ -807,6 +808,7 @@ class RuntimeProcessMixin:
         was_current = False
         suppress = False
         reset_key: str | None = None
+        self._wait_for_delivery(r, proc)
         with r.lock:
             # 进程可能已被一次计划内上下文切换替换：旧 reader 只负责安静退出。
             if r.proc is not proc:
@@ -1094,6 +1096,11 @@ class RuntimeProcessMixin:
         proc = r.proc
         if proc is None:
             return
+        flight = r.pending_write
+        if flight and flight.proc is proc:
+            graceful = False
+            flight.retire(r)
+            r.retiring_write = flight
         instance_id = r.sandbox_instance_id
         # 先与进程失联：旧 reader 仍可能有缓冲事件，必须立即停止回写共享状态，
         # 否则上下文切换后旧 turn 的 result 会修改新任务的 current_run/tokens。
@@ -1108,7 +1115,9 @@ class RuntimeProcessMixin:
             sandbox_service.terminate_process(proc, graceful=graceful)
         except Exception:  # noqa: BLE001 —— 后端异常不能留下不可回收的进程
             try:
-                if graceful and getattr(proc, "stdin", None):
+                if not graceful:
+                    proc.kill()
+                elif getattr(proc, "stdin", None):
                     proc.stdin.close()
                 proc.wait(timeout=5)
             except Exception:  # noqa: BLE001

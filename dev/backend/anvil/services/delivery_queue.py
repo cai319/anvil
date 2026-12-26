@@ -8,6 +8,7 @@ from .. import config, diagnostics, perf_metrics, run_status
 from ..db import open_conn
 from ..util import jdumps, now_iso, parse_utc
 from . import context_delivery, ledger, run_delivery
+from .delivery_writer import DeliveryWriterMixin, StdinTimeout
 from .wake_context import WakeMemo
 from .daemon_common import (
     _DeliveryError, _Queued, _Role, _SpawnSpec, clear_session, context_key,
@@ -38,7 +39,7 @@ def order_queue(items, *, now: float | None = None) -> list:
     return sorted(items, key=lambda item: _queue_rank(item, stamp))
 
 
-class DeliveryQueueMixin:
+class DeliveryQueueMixin(DeliveryWriterMixin):
     # ---- persistent run delivery queue (#444) --------------------------
 
     @staticmethod
@@ -265,6 +266,10 @@ class DeliveryQueueMixin:
                     "queue_len": 0, "run_status": None}
         r = self._role(row["role_slug"])
         with r.lock:
+            if self.delivery_in_progress(r.role, run_id):
+                return {"session_id": r.session_id, "pid": r.proc.pid, "alive": True,
+                        "queued": True, "queue_len": len(r.queue), "run_status": "running",
+                        "error": None}
             item = self._queued_item_from_row(row)
             item.wake_note = self._run_wake_note(conn, run_id)
             existing = next(
@@ -548,6 +553,7 @@ class DeliveryQueueMixin:
                 priority=priority,
                 wake_note=self._run_wake_note(conn, run_id)))
             queued = any(item.run_id == run_id for item in r.queue) if run_id else bool(r.queue)
+            queued = queued or self.delivery_in_progress(role, run_id)
             if (run_id and backpressured
                     and run_delivery.is_queued(conn, run_id)):
                 # The legacy concrete item was evicted under backpressure; the
@@ -699,6 +705,8 @@ class DeliveryQueueMixin:
         with r.lock:
             if r.current_run_id != run_id:
                 return False
+            if r.pending_write:
+                self._kill_locked(r, graceful=False)
             self._clear_current_locked(r)
             conn = open_conn(self.db_path)
             try:
@@ -901,7 +909,8 @@ class DeliveryQueueMixin:
             error, clarification_service.BriefExpiredError)
         if (not brief_error and deterministic_class is None
                 and self._schedule_retry_after_failure(
-                    conn, r, item, reason="delivery_error", error=error)):
+                    conn, r, item, reason=("stdin_timeout" if isinstance(error, StdinTimeout)
+                                           else "delivery_error"), error=error)):
             # Retry owns the run/queue state; clear the broken process and
             # leave the persisted row queued for its next_delivery_at.
             if r.proc is not None and r.proc.poll() is None:
@@ -935,7 +944,7 @@ class DeliveryQueueMixin:
                     conn, item.run_id, "failed", ended_at=now_iso(),
                     failure_class=deterministic_class or "delivery_error",
                     failure_message=(
-                        str(error)[:2000] if deterministic_class else None),
+                        str(error)[:2000] if deterministic_class or isinstance(error, StdinTimeout) else None),
                     from_statuses=run_status.ACTIVE_RUN_STATUSES,
                 )
                 if marked and row is not None:
@@ -967,6 +976,9 @@ class DeliveryQueueMixin:
 
     def _flush_next_locked(self, conn, r: _Role) -> None:
         """FIFO 处理队列；跳过已终态/不可投递 run，单条投递失败不阻塞后续消息。"""
+        if r.pending_write or r.writer_blocked():
+            return
+        r.retiring_write = None
         r.queue.sort(key=lambda q: _queue_rank(q, time.time()))
         while True:
             if r.queue_overflow and len(r.queue) < self._queue_max_depth():
@@ -1062,6 +1074,8 @@ class DeliveryQueueMixin:
                         conn, item.run_id, "delivery_error")
                 continue
             if delivered:
+                if r.pending_write:
+                    return  # the writer owns the receipt and queue claim
                 if item.persistent and item.run_id:
                     marked = run_delivery.mark_delivered(
                         conn, item.run_id,
@@ -1285,7 +1299,10 @@ class DeliveryQueueMixin:
         self._project_before_delivery(conn, r, item)
         self._spawn(conn, r, item.spec)
         try:
-            return self._send_locked(conn, r, item)
+            sent = self._send_locked(conn, r, item)
+            if sent and r.pending_write:
+                r.pending_write.resume = resume
+            return sent
         except _DeliveryError as exc:
             if not resume:
                 raise
@@ -1548,63 +1565,52 @@ class DeliveryQueueMixin:
         self._slot_persist(r, status="busy", conn=conn)
         self._append_run_log(r, f"\n===== USER（上下文/提示词） @ {now_iso()} =====\n{text}\n")
         self._db_upsert(conn, r, status="busy")
-        try:
-            if r.proc and r.proc.stdin:
-                r.proc.stdin.write(frame_user_message(text).encode("utf-8"))
-                r.proc.stdin.flush()
-                # 只在目标接受后推进游标并清 handoff_pending；水位只覆盖本次
-                # 实际表示的事件，更早 pending 保留给下一次恢复（同一事务落库）。
-                # facade 回传的 selected_ids 驱动本次 ack。
-                ack = delivery.handoff
-                from .context_blocks import _dump_handoff_intervals
-                cursor, intervals = self._handoff_cursor_after_delivery(
-                    conn, r, item.task_id, item.slice_key,
-                    slice_id=item.slice_id,
-                    selected_ids=ack.selected_ids,
-                    intervals=r.handoff_seen_intervals)
-                r.slot_seen_activity = cursor
-                r.handoff_seen_intervals = intervals
-                if ack.pending:
-                    r.handoff_pending = ""
-                r.handoff_selected_ids = []
-                self._slot_upsert_conn(conn, r, status="busy")
-                if r.context_key:
-                    conn.execute(
-                        "UPDATE role_task_sessions SET handoff_seen_intervals=? "
-                        "WHERE role_slug=? AND task_key=?",
-                        (_dump_handoff_intervals(intervals),
-                         r.role, r.context_key))
-                conn.commit()
-                if item.run_id:
-                    # wake_note 是“投递即消费”的一次性 continuation。按写前读到的
-                    # 原文 CAS，不清掉渲染后追加的新 note。渲染失败退回入队快照时，
-                    # 快照已包含入队时的 note，也必须消费它，否则下一次唤醒会重复投递。
-                    if consume_wake_note:
-                        runs_service.consume_wake_note(
-                            conn, item.run_id, expected_wake_note)
-                        conn.commit()
-                    row_run = conn.execute(
-                        "SELECT native_session_id FROM runs WHERE id=?",
-                        (item.run_id,)).fetchone()
-                    if (row_run is not None
-                            and not row_run["native_session_id"]
-                            and status_before != "running"):
-                        # Deferred (queued) spawn acceptance: promote/mark
-                        # spawned only now that the message was actually
-                        # written to the role process.
-                        runs_service.mark_spawned(
-                            conn, item.run_id, f"rs:{r.role}",
-                            timeout_seconds=getattr(spec, "timeout_seconds", None))
-            else:
-                raise _DeliveryError("role process is not writable")
-        except (BrokenPipeError, OSError, _DeliveryError) as exc:
-            self._log(r.role, f"[anvil] stdin write failed: {exc}")
-            r.last_active = time.time()
-            r.suppress_exit = True
-            self._kill_locked(r, graceful=True)
-            r.suppress_exit = False
-            self._clear_current_locked(r)
-            raise _DeliveryError(str(exc)) from exc
+
+        def acknowledge(conn):
+            # 只在完整写入后推进游标并清 handoff_pending；水位只覆盖本次
+            # 实际表示的事件，更早 pending 保留给下一次恢复（同一事务落库）。
+            # facade 回传的 selected_ids 驱动本次 ack。
+            ack = delivery.handoff
+            from .context_blocks import _dump_handoff_intervals
+            cursor, intervals = self._handoff_cursor_after_delivery(
+                conn, r, item.task_id, item.slice_key,
+                slice_id=item.slice_id,
+                selected_ids=ack.selected_ids,
+                intervals=r.handoff_seen_intervals)
+            r.slot_seen_activity = cursor
+            r.handoff_seen_intervals = intervals
+            if ack.pending:
+                r.handoff_pending = ""
+            r.handoff_selected_ids = []
+            self._slot_upsert_conn(conn, r, status="busy")
+            if r.context_key:
+                conn.execute(
+                    "UPDATE role_task_sessions SET handoff_seen_intervals=? "
+                    "WHERE role_slug=? AND task_key=?",
+                    (_dump_handoff_intervals(intervals),
+                     r.role, r.context_key))
+            if item.run_id:
+                # wake_note 是“投递即消费”的一次性 continuation。按写前读到的
+                # 原文 CAS，不清掉渲染后追加的新 note。渲染失败退回入队快照时，
+                # 快照已包含入队时的 note，也必须消费它，否则下一次唤醒会重复投递。
+                if consume_wake_note:
+                    runs_service.consume_wake_note(
+                        conn, item.run_id, expected_wake_note)
+                row_run = conn.execute(
+                    "SELECT native_session_id FROM runs WHERE id=?",
+                    (item.run_id,)).fetchone()
+                if (row_run is not None
+                        and not row_run["native_session_id"]
+                        and status_before != "running"):
+                    # Deferred (queued) spawn acceptance: promote/mark
+                    # spawned only now that the message was actually
+                    # written to the role process.
+                    runs_service.mark_spawned(
+                        conn, item.run_id, f"rs:{r.role}",
+                        timeout_seconds=getattr(spec, "timeout_seconds", None), commit=False)
+
+        self._start_write_locked(conn, r, item, frame_user_message(text).encode("utf-8"),
+                                 acknowledge)
         return True
 
     def _audit_session(self, conn, role: str, task_id: str | None, action: str,

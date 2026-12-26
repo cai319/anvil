@@ -80,6 +80,31 @@ describe("Inbox controller", () => {
     vi.restoreAllMocks();
   });
 
+  it("summarizes workflow decisions and sends approval to the exact editable proposal", async () => {
+    mockInbox([inboxItem({
+      id: "draft:D-1", kind: "draft", title: "工作流草案 — 提交报告",
+      meta: { draft_kind: "workflow", quality_review_plan: [
+        { mode: "delegated" }, { mode: "independent" }, { mode: "specialist" }, { mode: "specialist" },
+      ] },
+    })]);
+    render(<Inbox />);
+    const link = await screen.findByRole("link", { name: "评审并批准" });
+    expect(link.getAttribute("href")).toBe("/tasks/T-1?tab=chat&draft=D-1");
+    expect(screen.getByText("管理决策 1 · 专业核实 2 · 独立复核 1")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /批准/ })).toBeNull();
+  });
+
+  it("opens the exact decision without offering generic task approval", async () => {
+    mockInbox([inboxItem({
+      id: "quality_review:R1", kind: "quality_review", title: "决策与复核 · 核实导出记录",
+      meta: { review_id: "R1" },
+    })]);
+    render(<Inbox />);
+    const link = await screen.findByRole("link", { name: "处理决策与复核" });
+    expect(link.getAttribute("href")).toBe("/tasks/T-1?tab=reviews&review=R1");
+    expect(screen.queryByRole("button", { name: "通过" })).toBeNull();
+  });
+
   it("shows an explicit loader error instead of an empty inbox, and retries", async () => {
     const inbox = vi.spyOn(queries, "inbox");
     inbox.mockRejectedValueOnce(new Error("inbox offline"));

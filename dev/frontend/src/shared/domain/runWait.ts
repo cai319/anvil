@@ -5,16 +5,17 @@ export type RunWait = Schemas["RunWaitOut"];
 export type RunWaits = Schemas["WorkflowSummaryOut"]["run_waits"];
 
 const reasons = {
+  delivery: ["投递中", "正在向运行时写入上下文，尚未确认角色已接收"],
   idle: ["等待唤醒", "主角色已挂起，暂无可确认的后台活动"],
   reply: ["等回复", "已请求其他角色回复，尚未收到答复"],
   delegation: ["等子任务", "正在等待委派的子任务交回结果"],
   return: ["等待回切", "正在等待结果或上下文回到本次运行"],
-  subagent: ["子代理运行中", "主角色已挂起，本次运行仍有后台子代理活动"],
+  subagent: ["子代理运行中", "本次运行有已确认的后台子代理活动"],
 } as const;
 
 export function runWaitPresentation(wait: RunWait) {
   const [reason, explanation] = reasons[wait.activity] ?? reasons.idle;
-  const active = wait.activity === "subagent";
+  const active = wait.activity === "subagent" || wait.activity === "delivery";
   const label = wait.held && !active ? "占用等待" : reason;
   // Suspended turns can yield the foreground while their running Slice
   // still counts towards this workflow's per-role concurrency limit.
@@ -32,11 +33,18 @@ export function runWaitPresentation(wait: RunWait) {
 
 export function withRoleWait(state: RoleStatus, waits: RunWaits,
   run?: { id: string; status: string }, currentRunId?: string | null): RoleStatus {
-  if (!run || run.status !== "suspended" || !waits?.[run.id]
+  if (!run || !waits?.[run.id]
     || (currentRunId && currentRunId !== run.id)
     || state.busyElsewhere || state.busyOtherCycle
     || !["idle", "suspended", "working", "todo", "return_pending"].includes(state.key)) {
     return state;
   }
-  return { ...state, ...runWaitPresentation(waits[run.id]), key: "suspended" };
+  const wait = waits[run.id];
+  if (wait.activity === "delivery" && run.status !== "running") return state;
+  if (run.status === "running" && (wait.activity === "subagent" || wait.activity === "delivery")) {
+    return { ...state, ...runWaitPresentation(wait), key: "working" };
+  }
+  return run.status === "suspended"
+    ? { ...state, ...runWaitPresentation(wait), key: "suspended" }
+    : state;
 }

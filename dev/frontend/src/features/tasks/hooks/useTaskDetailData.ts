@@ -248,6 +248,7 @@ export function useTaskDetailData(id: string) {
       if (next === "chat") url.searchParams.delete("tab");
       else url.searchParams.set("tab", next);
       url.searchParams.delete("finding");
+      url.searchParams.delete("review");
       window.history.replaceState({}, "", url);
     } catch {
       // 地址栏同步失败不影响页签切换

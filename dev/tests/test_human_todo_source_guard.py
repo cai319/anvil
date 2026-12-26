@@ -32,6 +32,7 @@ _ALLOWED = frozenset({
     "services/memory.py",              # lesson, proposal
     "services/mentions.py",            # mention_delivery
     "services/proposals.py",           # rsi_candidate
+    "services/quality_reviews.py",     # quality_review
     "services/reconcile.py",           # reconcile_self_heal
     "services/rework_closure.py",      # rework_escalation
     "services/rsi.py",                 # rsi_candidate

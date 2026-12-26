@@ -604,6 +604,11 @@ def _project_decision_packet(conn, todo) -> InboxProjection:
         evidence=_workflow_step_evidence(conn, todo, context))
 
 
+def _project_quality_review(conn, todo) -> InboxProjection:
+    return _base_projection(conn, todo, item_id=f"quality_review:{todo.object_id}",
+                            inbox_kind="quality_review")
+
+
 def _project_gate(conn, todo) -> InboxProjection:
     context = _context(todo)
     return _base_projection(
@@ -1070,6 +1075,12 @@ SOURCE_CATALOGUE: tuple[SourceDef, ...] = (
         derive=_derive_notices,
         project=_project_notice,
         terminal=_terminal_row("activities", task_column="task_id")),
+    SourceDef(
+        id="quality_review",
+        ownership=PRODUCER,
+        shapes=(TodoShape("l2_request", "quality_review", "handle", False, "quality_review"),),
+        project=_project_quality_review,
+        terminal=_terminal_row("quality_reviews")),
     SourceDef(
         id="lesson_consolidation",
         ownership=PRODUCER,

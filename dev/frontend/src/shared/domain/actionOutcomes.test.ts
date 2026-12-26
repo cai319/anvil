@@ -50,6 +50,12 @@ describe("classifyActionFailure", () => {
     expect(failure.ambiguous).toBe(false);
   });
 
+  it("points to the offending review item in a proposal conflict", () => {
+    const failure = classifyActionFailure(apiError(409, "quality_review_plan[1] 重复安排同一事项，请合并"));
+    expect(failure.notice).toBe("决策与复核第 2 项 重复安排同一事项，请合并");
+    expect(failure.ambiguous).toBe(false);
+  });
+
   it("maps any other 409 to an explicit concurrent-conflict outcome", () => {
     const failure = classifyActionFailure(
       apiError(409, "decision was already answered"),

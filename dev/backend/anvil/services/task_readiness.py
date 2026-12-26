@@ -162,6 +162,12 @@ def _child_and_board_blockers(conn: sqlite3.Connection, task_id: str,
     child = _pending_child_blocker(conn, task_id, workflow_id)
     if child is not None:
         blockers.append(child)
+    from . import quality_reviews
+    pending = quality_reviews.pending(conn, task_id)
+    if pending:
+        blockers.append(_blocker(
+            "quality_review_pending", f"决策与复核尚未完成 · {pending['title']}",
+            task_id=task_id, review_id=pending["id"], assignee=pending["assignee"]))
     blockers.extend(_board_blockers(
         conn, task_id, require_decided=require_decided))
     return blockers

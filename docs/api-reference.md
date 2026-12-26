@@ -6,7 +6,7 @@
 
 > Generated from the live FastAPI OpenAPI document. Do not edit by hand.
 >
-> OpenAPI `3.1.0` · `Anvil` `1.89.0` · 506 operations / 433 paths / 34 tags.
+> OpenAPI `3.1.0` · `Anvil` `1.89.1` · 509 operations / 435 paths / 34 tags.
 
 Related generated docs: [Architecture](ARCHITECTURE.md) · [Modules](MODULES.md) · [Configuration](CONFIG.md)
 
@@ -47,7 +47,7 @@ All `/api/v1` endpoints accept the human session header `X-Anvil-Session` and op
 | `runtimes` | Runtimes（运行时定义） | 16 | [api/runtimes.md](api/runtimes.md) |
 | `sandbox` | Sandbox（执行沙箱） | 3 | [api/sandbox.md](api/sandbox.md) |
 | `system` | System（系统元信息） | 7 | [api/system.md](api/system.md) |
-| `tasks` | Tasks（任务） | 81 | [api/tasks.md](api/tasks.md) |
+| `tasks` | Tasks（任务） | 84 | [api/tasks.md](api/tasks.md) |
 | `tooling` | Tooling（工具治理） | 20 | [api/tooling.md](api/tooling.md) |
 | `workflow` | Workflow（工作流） | 55 | [api/workflow.md](api/workflow.md) |
 | `workflow-templates` | Workflow Templates（工作流模板） | 19 | [api/workflow-templates.md](api/workflow-templates.md) |

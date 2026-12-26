@@ -158,6 +158,20 @@ describe("Template/Meeple graph adapter", () => {
     expect(s3.brief_refs).toEqual([2]);
   });
 
+  it("keeps task decisions in a draft but never imports them into reusable templates", () => {
+    const original = {
+      ...sampleTree(),
+      quality_review_plan: [{ title: "交付清单", owner_role: "pm", recommendation: "待核实" }],
+      quality_review_refs: [{ id: "r1", version: 2 }],
+    };
+    const { definition, mapping } = definitionFromPersistedTemplate(original);
+    const template = compilePersistedTemplate(definition, mapping, original);
+    expect(template.quality_review_plan).toBeUndefined();
+    expect(template.quality_review_refs).toBeUndefined();
+    expect(compilePersistedTemplate(definition, mapping, original, { forDraft: true }))
+      .toMatchObject({ quality_review_plan: original.quality_review_plan, quality_review_refs: original.quality_review_refs });
+  });
+
   it("normalizes newly added Meeple slots and keeps templates free of draft bindings", () => {
     const original = sampleTree();
     const { definition, mapping } = definitionFromPersistedTemplate(original);

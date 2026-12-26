@@ -1817,12 +1817,12 @@ Success status: `201`, content type `application/json`, schema `BoardDraftOut`
 
 ```json
 {
+  "draft_revision": "string",
   "id": "item-1",
   "workspace_id": "workspace-1",
   "goal": "string",
   "tree": {},
-  "tree_json": "string",
-  "status": "string"
+  "tree_json": "string"
 }
 ```
 

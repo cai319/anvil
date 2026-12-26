@@ -1203,6 +1203,38 @@
       "todo_kind": "l1_gate"
     },
     {
+      "action": "handle",
+      "actor": "human",
+      "actor_kind": "human",
+      "blocking": false,
+      "detail": "按月报规则确定统计范围",
+      "evidence_refs": [],
+      "expected_action": "在任务的决策与复核页处理或指派角色",
+      "history": [],
+      "id": "quality_review:Q1",
+      "kind": "quality_review",
+      "meta_keys": [
+        "action",
+        "blocking",
+        "detail",
+        "expected_action",
+        "object_id",
+        "object_type",
+        "review_id",
+        "sender",
+        "status",
+        "todo_id",
+        "todo_kind"
+      ],
+      "object_id": "Q1",
+      "object_type": "quality_review",
+      "recommended_default": null,
+      "role_slug": null,
+      "task_id": "T-QUALITY",
+      "title": "决策与复核 · 确认统计范围",
+      "todo_kind": "l2_request"
+    },
+    {
       "action": "review",
       "actor": null,
       "actor_kind": "agent",
@@ -1529,6 +1561,12 @@
       ],
       "item_id_prefixes": [
         "proposal"
+      ]
+    },
+    "quality_review": {
+      "derive_keys": [],
+      "item_id_prefixes": [
+        "quality_review"
       ]
     },
     "rework_escalation": {

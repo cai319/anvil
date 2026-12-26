@@ -11,6 +11,7 @@ export type ApiOperationId =
   | "accept_suggested_repo_api_v1_tasks__tid__knowledge_repos__repo__accept_post"
   | "ack_human_todo_api_v1_human_todos__todo_id__ack_post"
   | "ack_inbox_item_api_v1_inbox_ack_post"
+  | "act_on_quality_review_api_v1_tasks__tid__quality_reviews__rid__actions_post"
   | "add_deps_api_v1_tasks__tid__deps_post"
   | "add_evidence_api_v1_runtime_proposals__proposal_id__evidence_post"
   | "add_member_api_v1_workspaces__ws_id__members_post"
@@ -76,6 +77,7 @@ export type ApiOperationId =
   | "create_poc_job_api_v1_poc_jobs_post"
   | "create_proposal_api_v1_proposals_post"
   | "create_proposal_api_v1_runtime_proposals_post"
+  | "create_quality_review_api_v1_tasks__tid__quality_reviews_post"
   | "create_role_api_v1_roles_post"
   | "create_skill_api_v1_skills_post"
   | "create_task_api_v1_tasks_post"
@@ -268,6 +270,7 @@ export type ApiOperationId =
   | "list_poc_jobs_api_v1_poc_jobs_get"
   | "list_proposals_api_v1_proposals_get"
   | "list_proposals_api_v1_runtime_proposals_get"
+  | "list_quality_reviews_api_v1_tasks__tid__quality_reviews_get"
   | "list_releases_api_v1_workflows__wid__releases_get"
   | "list_reminders_api_v1_reminders_get"
   | "list_role_runtimes_api_v1_roles_runtime_get"
@@ -532,6 +535,7 @@ export interface OperationRequestBodies {
   "accept_suggested_repo_api_v1_tasks__tid__knowledge_repos__repo__accept_post": never;
   "ack_human_todo_api_v1_human_todos__todo_id__ack_post": never;
   "ack_inbox_item_api_v1_inbox_ack_post": components["schemas"]["InboxAckIn"];
+  "act_on_quality_review_api_v1_tasks__tid__quality_reviews__rid__actions_post": components["schemas"]["ReviewAction"];
   "add_deps_api_v1_tasks__tid__deps_post": components["schemas"]["DepIn"];
   "add_evidence_api_v1_runtime_proposals__proposal_id__evidence_post": components["schemas"]["EvidenceIn"];
   "add_member_api_v1_workspaces__ws_id__members_post": Record<string, unknown>;
@@ -597,6 +601,7 @@ export interface OperationRequestBodies {
   "create_poc_job_api_v1_poc_jobs_post": Record<string, unknown>;
   "create_proposal_api_v1_proposals_post": components["schemas"]["anvil__schemas__ProposalIn"];
   "create_proposal_api_v1_runtime_proposals_post": components["schemas"]["anvil__api__runtime_proposals__ProposalIn"];
+  "create_quality_review_api_v1_tasks__tid__quality_reviews_post": components["schemas"]["ReviewRequest"];
   "create_role_api_v1_roles_post": components["schemas"]["RoleIn"];
   "create_skill_api_v1_skills_post": Record<string, unknown>;
   "create_task_api_v1_tasks_post": components["schemas"]["TaskIn"];
@@ -789,6 +794,7 @@ export interface OperationRequestBodies {
   "list_poc_jobs_api_v1_poc_jobs_get": never;
   "list_proposals_api_v1_proposals_get": never;
   "list_proposals_api_v1_runtime_proposals_get": never;
+  "list_quality_reviews_api_v1_tasks__tid__quality_reviews_get": never;
   "list_releases_api_v1_workflows__wid__releases_get": never;
   "list_reminders_api_v1_reminders_get": never;
   "list_role_runtimes_api_v1_roles_runtime_get": never;
@@ -1041,6 +1047,7 @@ export interface OperationResponses {
   "accept_suggested_repo_api_v1_tasks__tid__knowledge_repos__repo__accept_post": components["schemas"]["TaskKnowledgeReposOut"];
   "ack_human_todo_api_v1_human_todos__todo_id__ack_post": components["schemas"]["HumanTodoAckOut"];
   "ack_inbox_item_api_v1_inbox_ack_post": components["schemas"]["InboxAckOut"];
+  "act_on_quality_review_api_v1_tasks__tid__quality_reviews__rid__actions_post": components["schemas"]["QualityReview"];
   "add_deps_api_v1_tasks__tid__deps_post": components["schemas"]["TaskOut"];
   "add_evidence_api_v1_runtime_proposals__proposal_id__evidence_post": components["schemas"]["RuntimeProposalOut"];
   "add_member_api_v1_workspaces__ws_id__members_post": Array<components["schemas"]["MemberOut"]>;
@@ -1106,6 +1113,7 @@ export interface OperationResponses {
   "create_poc_job_api_v1_poc_jobs_post": components["schemas"]["SandboxJobOut"];
   "create_proposal_api_v1_proposals_post": components["schemas"]["ProposalOut"];
   "create_proposal_api_v1_runtime_proposals_post": components["schemas"]["RuntimeProposalOut"];
+  "create_quality_review_api_v1_tasks__tid__quality_reviews_post": components["schemas"]["QualityReview"];
   "create_role_api_v1_roles_post": components["schemas"]["RoleOut"];
   "create_skill_api_v1_skills_post": components["schemas"]["SkillOut"];
   "create_task_api_v1_tasks_post": components["schemas"]["TaskOut"];
@@ -1298,6 +1306,7 @@ export interface OperationResponses {
   "list_poc_jobs_api_v1_poc_jobs_get": Array<components["schemas"]["SandboxJobOut"]>;
   "list_proposals_api_v1_proposals_get": Array<components["schemas"]["ProposalOut"]>;
   "list_proposals_api_v1_runtime_proposals_get": components["schemas"]["RuntimeProposalsOut"];
+  "list_quality_reviews_api_v1_tasks__tid__quality_reviews_get": components["schemas"]["QualityReviewList"];
   "list_releases_api_v1_workflows__wid__releases_get": Record<string, unknown>;
   "list_reminders_api_v1_reminders_get": Array<components["schemas"]["ReminderOut"]>;
   "list_role_runtimes_api_v1_roles_runtime_get": Array<components["schemas"]["RoleRuntimeStatusOut"]>;
@@ -1550,6 +1559,7 @@ export interface OperationPathParams {
   "accept_suggested_repo_api_v1_tasks__tid__knowledge_repos__repo__accept_post": { "tid": string; "repo": string; };
   "ack_human_todo_api_v1_human_todos__todo_id__ack_post": { "todo_id": string; };
   "ack_inbox_item_api_v1_inbox_ack_post": Record<string, never>;
+  "act_on_quality_review_api_v1_tasks__tid__quality_reviews__rid__actions_post": { "tid": string; "rid": string; };
   "add_deps_api_v1_tasks__tid__deps_post": { "tid": string; };
   "add_evidence_api_v1_runtime_proposals__proposal_id__evidence_post": { "proposal_id": string; };
   "add_member_api_v1_workspaces__ws_id__members_post": { "ws_id": string; };
@@ -1615,6 +1625,7 @@ export interface OperationPathParams {
   "create_poc_job_api_v1_poc_jobs_post": Record<string, never>;
   "create_proposal_api_v1_proposals_post": Record<string, never>;
   "create_proposal_api_v1_runtime_proposals_post": Record<string, never>;
+  "create_quality_review_api_v1_tasks__tid__quality_reviews_post": { "tid": string; };
   "create_role_api_v1_roles_post": Record<string, never>;
   "create_skill_api_v1_skills_post": Record<string, never>;
   "create_task_api_v1_tasks_post": Record<string, never>;
@@ -1807,6 +1818,7 @@ export interface OperationPathParams {
   "list_poc_jobs_api_v1_poc_jobs_get": Record<string, never>;
   "list_proposals_api_v1_proposals_get": Record<string, never>;
   "list_proposals_api_v1_runtime_proposals_get": Record<string, never>;
+  "list_quality_reviews_api_v1_tasks__tid__quality_reviews_get": { "tid": string; };
   "list_releases_api_v1_workflows__wid__releases_get": { "wid": string; };
   "list_reminders_api_v1_reminders_get": Record<string, never>;
   "list_role_runtimes_api_v1_roles_runtime_get": Record<string, never>;
@@ -2059,6 +2071,7 @@ export interface OperationQueryParams {
   "accept_suggested_repo_api_v1_tasks__tid__knowledge_repos__repo__accept_post": Record<string, never>;
   "ack_human_todo_api_v1_human_todos__todo_id__ack_post": Record<string, never>;
   "ack_inbox_item_api_v1_inbox_ack_post": Record<string, never>;
+  "act_on_quality_review_api_v1_tasks__tid__quality_reviews__rid__actions_post": Record<string, never>;
   "add_deps_api_v1_tasks__tid__deps_post": Record<string, never>;
   "add_evidence_api_v1_runtime_proposals__proposal_id__evidence_post": Record<string, never>;
   "add_member_api_v1_workspaces__ws_id__members_post": Record<string, never>;
@@ -2124,6 +2137,7 @@ export interface OperationQueryParams {
   "create_poc_job_api_v1_poc_jobs_post": Record<string, never>;
   "create_proposal_api_v1_proposals_post": Record<string, never>;
   "create_proposal_api_v1_runtime_proposals_post": Record<string, never>;
+  "create_quality_review_api_v1_tasks__tid__quality_reviews_post": Record<string, never>;
   "create_role_api_v1_roles_post": Record<string, never>;
   "create_skill_api_v1_skills_post": Record<string, never>;
   "create_task_api_v1_tasks_post": Record<string, never>;
@@ -2316,6 +2330,7 @@ export interface OperationQueryParams {
   "list_poc_jobs_api_v1_poc_jobs_get": { "task_id"?: string | null; "finding_id"?: string | null; "status"?: string | null; "limit"?: number; };
   "list_proposals_api_v1_proposals_get": { "status"?: string | null; };
   "list_proposals_api_v1_runtime_proposals_get": { "status"?: string | null; };
+  "list_quality_reviews_api_v1_tasks__tid__quality_reviews_get": Record<string, never>;
   "list_releases_api_v1_workflows__wid__releases_get": Record<string, never>;
   "list_reminders_api_v1_reminders_get": { "role_slug"?: string | null; };
   "list_role_runtimes_api_v1_roles_runtime_get": Record<string, never>;
@@ -2603,6 +2618,13 @@ export const API_OPERATIONS = {
     tags: ["inbox"],
     summary: "Ack Inbox Item",
     idempotency: "idempotent",
+  },
+  "act_on_quality_review_api_v1_tasks__tid__quality_reviews__rid__actions_post": {
+    method: "post",
+    path: "/api/v1/tasks/{tid}/quality-reviews/{rid}/actions",
+    tags: ["tasks"],
+    summary: "Act On Quality Review",
+    idempotency: "non_idempotent",
   },
   "add_deps_api_v1_tasks__tid__deps_post": {
     method: "post",
@@ -3057,6 +3079,13 @@ export const API_OPERATIONS = {
     path: "/api/v1/runtime-proposals",
     tags: ["runtime-proposals"],
     summary: "Create Proposal",
+    idempotency: "non_idempotent",
+  },
+  "create_quality_review_api_v1_tasks__tid__quality_reviews_post": {
+    method: "post",
+    path: "/api/v1/tasks/{tid}/quality-reviews",
+    tags: ["tasks"],
+    summary: "Create Quality Review",
     idempotency: "non_idempotent",
   },
   "create_role_api_v1_roles_post": {
@@ -4401,6 +4430,13 @@ export const API_OPERATIONS = {
     path: "/api/v1/runtime-proposals",
     tags: ["runtime-proposals"],
     summary: "List Proposals",
+    idempotency: "idempotent",
+  },
+  "list_quality_reviews_api_v1_tasks__tid__quality_reviews_get": {
+    method: "get",
+    path: "/api/v1/tasks/{tid}/quality-reviews",
+    tags: ["tasks"],
+    summary: "List Quality Reviews",
     idempotency: "idempotent",
   },
   "list_releases_api_v1_workflows__wid__releases_get": {
@@ -6213,4 +6249,4 @@ export function createGeneratedClient(options: GeneratedClientOptions = {}) {
 
 export type GeneratedClient = ReturnType<typeof createGeneratedClient>;
 
-// OpenAPI info: {"title": "Anvil", "version": "1.89.0"}
+// OpenAPI info: {"title": "Anvil", "version": "1.89.1"}

@@ -596,3 +596,39 @@ async def test_legacy_template_fields_are_read_only_compatible(client, app):
             "meeple_dev": "developer"}
     finally:
         conn.close()
+
+
+@pytest.mark.asyncio
+async def test_template_review_plan_uses_bound_roles_and_no_provisional_authority(client, app):
+    await _seed(client)
+    tid = "T-TPL-MEEPLE"
+    plan = [{"title": "核实用例边界", "scope": "依据验收条款逐项比对",
+             "owner_role": "developer", "mode": "independent",
+             "recommendation": "保留边界两侧用例，核对依据", "peer_roles": ["tester"]}]
+    for patch in ({"owner_role": "missing"}, {"peer_roles": ["developer"]},
+                  {"endorsed": True}, {"mode": "delegated"}, {"trigger": "unknown"}):
+        invalid = dict(template_draft(), quality_review_plan=[dict(plan[0], **patch)])
+        r = await _create_draft(client, tid, invalid)
+        assert r.status_code == 409 and "quality_review_plan" in r.text, r.text
+    draft = await _create_draft(client, tid, dict(template_draft(), quality_review_plan=plan))
+    assert draft.status_code == 201, draft.text
+    data = draft.json()
+    conn = open_conn(app.state.db_path)
+    try:
+        from anvil.services import human_todos
+        context = human_todos.draft_todo_fields(conn, data["id"])["context"]
+        assert context["quality_review_plan"] == [{"mode": "independent"}]
+        assert not conn.execute("SELECT 1 FROM quality_reviews WHERE task_id=?", (tid,)).fetchone()
+    finally:
+        conn.close()
+    body = {"draft_ids": [data["id"]], "expected_draft_revision": data["draft_revision"],
+            "quality_review_plan": plan}
+    approve = f"{API}/board/drafts/approve"
+    assert (await client.post(approve, headers=auth_headers("pm"), json=body)).status_code == 403
+    result = await client.post(approve, headers=human_headers(), json=body)
+    assert result.status_code == 200, result.text
+    listing = await client.get(f"{API}/tasks/{tid}/quality-reviews", headers=human_headers())
+    item, = listing.json()["items"]
+    assert item["status"] == "pending" and item["assignee"] == "developer"
+    assert item["created_by"] == "pm"
+    assert plan[0]["recommendation"] in item["history"][0]["note"]

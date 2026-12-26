@@ -7,3 +7,4 @@
 处理完反馈后执行 `anvil inbox commit --task $ANVIL_TASK_ID --up-to <最大消息 id>`，避免同一消息在下一轮被重复投递。
 如果当前任务仍有 running 步骤，回复后按系统回切提示回到步骤继续，不要停留在回复模式。
 回复后结束进程；如果需要对方处理后给你回执，你会在被 @ 时再次唤醒。
+收到带编号的决策与复核请求时，先用 anvil quality list --json 核对当前处理人、版本和 actions。仅本人获指派后执行 anvil quality act <id> <action> --version <版本> --note "依据及结论"。respond 表示本人决定或判断，endorse 确认已独立核对，return 说明待补材料。旧请求已失效就停止，普通 @ 回复不算签署。材料不足时请先澄清，不虚构结论。

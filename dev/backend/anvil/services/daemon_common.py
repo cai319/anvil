@@ -14,6 +14,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .. import config
 from ..db import open_conn
@@ -22,6 +23,9 @@ from ..util import (decode_child_output, force_utf8_stdio, jdumps, jloads, now_i
                     scrub_agent_env)
 from . import context_budget, context_window_policy, ledger
 from .background_wait import BackgroundWait
+
+if TYPE_CHECKING:
+    from .delivery_writer import FrameWrite
 
 # 兼容旧导入（daemon.py 仍按这个名字导入）；实际清洗以 host_session_keys 为准，
 # 以便同时覆盖 ANVIL_SANDBOX_STRIP_ENV 与 CODEX_SANDBOX*。
@@ -557,6 +561,8 @@ class _Role:
     runtime_env_error_run: str | None = None
     # 进程世代：每次 spawn +1，用于防止旧 reader 回写新进程状态。
     proc_generation: int = 0
+    pending_write: FrameWrite | None = None
+    retiring_write: FrameWrite | None = None
     # v1.60 沙箱实例（与当前进程一对一；kill/退出后清空）。
     sandbox_instance_id: str | None = None
     sandbox_backend: str | None = None
@@ -583,3 +589,7 @@ class _Role:
     lock: threading.Lock = field(default_factory=threading.Lock)
     reader: threading.Thread | None = None
     stop: bool = False
+
+    def writer_blocked(self) -> bool:
+        old = self.retiring_write
+        return bool(old and (not old.drained.is_set() or old.proc.poll() is None))

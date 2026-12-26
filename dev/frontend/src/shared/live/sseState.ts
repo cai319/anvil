@@ -13,6 +13,7 @@ export interface SseStatus {
   /** Consecutive reconnect attempts; reset when the stream opens. */
   attempt: number;
   everConnected: boolean;
+  stalledPhase?: string;
 }
 
 export type SseStatusEvent =
@@ -20,7 +21,8 @@ export type SseStatusEvent =
   | "open"
   | "connected"
   | "error"
-  | "closed";
+  | "closed"
+  | { scheduler: unknown };
 
 export const INITIAL_SSE_STATUS: SseStatus = {
   state: "idle",
@@ -30,6 +32,10 @@ export const INITIAL_SSE_STATUS: SseStatus = {
 
 /** Advance the connection state machine. */
 export function reduceSseStatus(status: SseStatus, event: SseStatusEvent): SseStatus {
+  if (typeof event === "object") {
+    const stalledPhase = typeof event.scheduler === "string" && event.scheduler ? event.scheduler : undefined;
+    return stalledPhase === status.stalledPhase ? status : { ...status, stalledPhase };
+  }
   switch (event) {
     case "connecting":
       return {
@@ -38,12 +44,12 @@ export function reduceSseStatus(status: SseStatus, event: SseStatusEvent): SseSt
       };
     case "open":
     case "connected":
-      return { state: "open", attempt: 0, everConnected: true };
+      return { ...status, state: "open", attempt: 0, everConnected: true };
     case "error":
       return {
+        ...status,
         state: "reconnecting",
         attempt: status.attempt + 1,
-        everConnected: status.everConnected,
       };
     case "closed":
       return { state: "closed", attempt: 0, everConnected: false };

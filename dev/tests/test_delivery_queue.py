@@ -158,6 +158,13 @@ def _warm_task_env(tmp_path, monkeypatch):
     return conn, mgr, run, r, spec
 
 
+def _send_and_wait(mgr, conn, r, item):
+    with r.lock:
+        assert mgr._send_locked(conn, r, item) is True
+        receipt = r.pending_write
+    assert receipt.done.wait(5), "stdin completion did not settle"
+
+
 def test_warm_task_delivery_uses_delta_only(tmp_path, monkeypatch):
     """#373: 已有 Native Session 的普通任务热唤醒只投递增量。"""
     from anvil.graph import render
@@ -168,7 +175,7 @@ def test_warm_task_delivery_uses_delta_only(tmp_path, monkeypatch):
         item = _Queued(
             text="GENERICTASK 完整任务说明与协议", run_id=run["id"],
             task_id="T1", spec=spec, wake_note="WAKENOTE 增量唤醒")
-        assert mgr._send_locked(conn, r, item) is True
+        _send_and_wait(mgr, conn, r, item)
         sent = r.proc.stdin.getvalue().decode("utf-8")
         assert "WAKENOTE 增量唤醒" in sent
         assert "GENERICTASK 完整任务说明与协议" not in sent
@@ -192,7 +199,7 @@ def test_warm_task_delivery_removed_generic_flag_stays_canonical_delta(
         item = _Queued(
             text="GENERICTASK 完整任务说明与协议", run_id=run["id"],
             task_id="T1", spec=spec, wake_note="WAKENOTE 增量唤醒")
-        assert mgr._send_locked(conn, r, item) is True
+        _send_and_wait(mgr, conn, r, item)
         sent = r.proc.stdin.getvalue().decode("utf-8")
         assert "WAKENOTE 增量唤醒" in sent
         assert "GENERICTASK 完整任务说明与协议" not in sent
@@ -568,7 +575,7 @@ def test_queue_builds_via_context_delivery_facade_and_applies_ack(
 
         monkeypatch.setattr(cd.ContextDelivery, "build", fake_build)
         item = _send_item(run_id, task_id, spec, text="BODY-UNIT")
-        assert mgr._send_locked(conn, r, item) is True
+        _send_and_wait(mgr, conn, r, item)
 
         assert len(calls) == 1
         request = calls[0]
@@ -637,7 +644,7 @@ def test_queue_canonical_context_paths_ignore_legacy_flags(
             slice_id=slice_id if case.get("with_workflow") else None,
             stage=case.get("stage"),
             wake_note=case.get("run_wake"))
-        assert mgr._send_locked(conn, r, item) is True
+        _send_and_wait(mgr, conn, r, item)
         sent = r.proc.stdin.getvalue().decode("utf-8")
         kinds = [row["kind"] for row in conn.execute(
             "SELECT kind FROM context_manifests ORDER BY id").fetchall()]
@@ -692,7 +699,7 @@ def test_queue_handoff_injected_exactly_once_across_paths(
             run_id, task_id, spec, text="HANDOFFBODY",
             slice_id=slice_id if case.get("with_workflow") else None,
             stage=case.get("stage"), wake_note="WAKENOTE-HANDOFF")
-        assert mgr._send_locked(conn, r, item) is True
+        _send_and_wait(mgr, conn, r, item)
         sent = r.proc.stdin.getvalue().decode("utf-8")
         assert sent.count("## 你离开任务期间的新进展") == 1
         assert "HANDOFFUNIQUE" in sent
@@ -730,7 +737,7 @@ def test_queue_ack_advances_cursor_and_clears_pending_after_accept(
         item = _send_item(
             run_id, task_id, spec, text="ACKBODY", stage="task",
             wake_note="WAKENOTE-ACK")
-        assert mgr._send_locked(conn, r, item) is True
+        _send_and_wait(mgr, conn, r, item)
 
         sent = r.proc.stdin.getvalue().decode("utf-8")
         assert sent.count("## 你离开任务期间的新进展") == 1
@@ -750,8 +757,6 @@ def test_queue_ack_advances_cursor_and_clears_pending_after_accept(
 
 def test_queue_failed_delivery_keeps_handoff_pending_and_cursor(
         tmp_path, monkeypatch):
-    from anvil.services.daemon_common import _DeliveryError
-
     conn, mgr, run_id, r, spec, task_id, _slice_id = _context_send_env(
         tmp_path, monkeypatch, run_id="R-ACK-FAIL", cic_pending=False,
         native_session_id="sess-warm", stage="task", with_workflow=False,
@@ -779,8 +784,9 @@ def test_queue_failed_delivery_keeps_handoff_pending_and_cursor(
         item = _send_item(
             run_id, task_id, spec, text="ACKBODY", stage="task",
             wake_note="WAKENOTE-FAIL")
-        with pytest.raises(_DeliveryError):
-            mgr._send_locked(conn, r, item)
+        _send_and_wait(mgr, conn, r, item)
+        assert conn.execute("SELECT failure_class FROM runs WHERE id=?",
+                            (run_id,)).fetchone()[0] == "delivery_error"
 
         assert r.handoff_pending == _HANDOFF
         assert r.handoff_selected_ids == selected_ids
@@ -835,7 +841,7 @@ def test_rework_attempt_delivery_forces_fresh_with_handoff_and_packet(
         monkeypatch.setattr(cd.ContextDelivery, "build", fake_build)
         item = _send_item(run_id, task_id, spec, text="QUEUEDBODY",
                           slice_id=slice_id, stage="work")
-        assert mgr._send_locked(conn, r, item) is True
+        _send_and_wait(mgr, conn, r, item)
         assert len(calls) == 1
         request = calls[0]
         assert request.native_session_id is None
@@ -873,7 +879,7 @@ def test_decision_during_render_blocks_stdin_until_answer(tmp_path, monkeypatch)
             assert not mgr._send_locked(db, role, _send_item(rid, tid, spec, slice_id=sid))
         assert not role.busy and not role.proc.stdin.getvalue()
         slice_decisions.answer(db, "D1", answer_data={"text": "继续"})
-        assert mgr._send_locked(db, role, _send_item(rid, tid, spec, slice_id=sid))
+        _send_and_wait(mgr, db, role, _send_item(rid, tid, spec, slice_id=sid))
         assert role.busy and role.proc.stdin.getvalue()
     finally:
         db.close()

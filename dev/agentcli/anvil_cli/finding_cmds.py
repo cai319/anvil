@@ -211,3 +211,36 @@ def finding_delete(
     tid = _finding_task(task)
     _call("DELETE", f"/api/v1/tasks/{tid}/findings/{finding_id}")
     typer.echo(f"finding 已删除：{finding_id}")
+
+
+quality_app = typer.Typer(help="任务决策、专业核实与独立复核。", context_settings=HELP_CTX)
+app.add_typer(quality_app, name="quality")
+
+
+@quality_app.command("list")
+def quality_list(task: str = typer.Option(None, "--task"),
+                 json_out: bool = typer.Option(False, "--json")):
+    """查看当前处理人、允许的动作、版本及决定记录。"""
+    _emit(_call("GET", f"/api/v1/tasks/{_finding_task(task)}/quality-reviews"), json_out)
+
+
+@quality_app.command("create")
+def quality_create(file: str = typer.Option(..., "--file", help="含 title、scope、mode、owner_role 的 JSON"),
+                   task: str = typer.Option(None, "--task"),
+                   json_out: bool = typer.Option(False, "--json")):
+    """创建事项。角色只能提议，人工确认授权后生效。"""
+    _emit(_call("POST", f"/api/v1/tasks/{_finding_task(task)}/quality-reviews",
+                _read_json_file(file)), json_out)
+
+
+@quality_app.command("act")
+def quality_act(review_id: str = typer.Argument(...),
+                action: str = typer.Argument(..., help="使用 list 返回的本人 actions"),
+                version: int = typer.Option(..., "--version", min=1),
+                note: str = typer.Option(..., "--note", help="判断、依据或退回理由"),
+                role: str = typer.Option(None, "--role", help="改派时指定的任务角色"),
+                task: str = typer.Option(None, "--task"),
+                json_out: bool = typer.Option(False, "--json")):
+    """提交自己的意见，过期版本不能覆盖新决定。"""
+    _emit(_call("POST", f"/api/v1/tasks/{_finding_task(task)}/quality-reviews/{review_id}/actions",
+                {"action": action, "version": version, "note": note, "role": role}), json_out)

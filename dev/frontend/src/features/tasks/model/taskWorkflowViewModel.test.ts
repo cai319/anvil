@@ -414,6 +414,9 @@ describe("live run waits", () => {
     expect(displayStepMeta({ ...slice, waiting_for_human: true }).label).toBe("等待人工");
     expect(displayStepMeta({ ...slice, failure_state: "failed" }).tone).toBe("red");
     const idle = { ...slice, runWait: { activity: "reply" as const } };
+    const sending = { ...slice, runWait: { activity: "delivery" as const, held: true } };
+    expect(phaseDisplayMeta({ status: "running", slices: [idle, sending] }).marker).toBe("delivery");
+    expect(phaseDisplayMeta({ status: "running", slices: [sending, slice] }).marker).toBe("subagent");
     expect(phaseDisplayMeta({ status: "running", slices: [idle, slice] }).marker).toBe("subagent");
     expect(phaseDisplayMeta({ status: "running", slices: [idle, { ...slice, runWait: undefined }] }).tone).toBe("orange");
     const history = buildTaskDetailWorkflowViewModel(workflow(), data, null, { ...summary, id: "other" });

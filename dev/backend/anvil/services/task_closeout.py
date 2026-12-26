@@ -27,7 +27,7 @@ RECOVER_CODES = frozenset({
     "issue_board_not_completed", "deliverables_missing", "deliverables_stale",
 })
 WAIT_CODES = frozenset({
-    "workflow_running", "pending_child", "workflow_not_done",
+    "workflow_running", "pending_child", "workflow_not_done", "quality_review_pending",
     "sibling_steps_incomplete", "rework_verification_required",
 })
 PLATFORM_CODES = frozenset({"task_missing", "task_not_in_progress"})

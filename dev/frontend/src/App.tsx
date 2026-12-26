@@ -504,6 +504,13 @@ export default function App() {
           <TopStatus />
         </header>
 
+        {sse.stalledPhase && (
+          <div className="conn-banner warn" role="alert">
+            调度器长时间未推进（{sse.stalledPhase}），任务派发和自动恢复可能延迟。
+            <a href="/activity">查看运行日志</a>
+          </div>
+        )}
+
         {(sseNotice || sseRecovered) && (
           <div className={`conn-banner ${sseNotice ? "warn" : "ok"}`} role="status">
             {sseNotice ?? "实时连接已恢复"}

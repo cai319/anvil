@@ -1169,3 +1169,17 @@ def test_normalization_preserves_conflicting_inputs_for_review():
     normalized = normalize_definition_contracts(definition, template=True)
     assert "conflicting_contract_alias" in {
         item["code"] for item in validate_template_v2(normalized)}
+
+
+def test_reusable_template_never_inherits_task_review_authority(tmp_path):
+    conn = _conn(tmp_path)
+    try:
+        task_tree = {**VALID, "quality_review_refs": [{"id": "Q1", "version": 2}],
+                     "quality_review_plan": [{"owner_role": "pm", "scope": "某任务内部安排"}]}
+        template = templates_service.create_template(
+            conn, name="通用模板", definition=task_tree, origin_definition=task_tree)
+        for saved in (template, templates_service.save_draft(conn, template["id"], task_tree)):
+            assert "quality_review_plan" not in saved["draft"]["definition"]
+            assert "quality_review_refs" not in saved["draft"]["definition"]
+    finally:
+        conn.close()

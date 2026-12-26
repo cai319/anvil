@@ -12,6 +12,7 @@ type RecoverBody = import("../../../shared/api/generatedClient").OperationBodyOf
 export type RecoveryOption = RecoverBody["option"];
 
 export interface InboxDraftMeta {
+  review_id?: string;
   can_dismiss?: boolean;
   recovery_options?: RecoveryOption[];
   todo_updated_at?: string;
@@ -45,6 +46,7 @@ export interface InboxDraftMeta {
   profile?: string;
   network?: string;
   created_by?: string;
+  quality_review_plan?: { mode: "delegated" | "specialist" | "independent" }[];
   draft_kind?: "tasks" | "workflow" | "workflow_revision" | "role_suggestion";
   workflow_revision?: {
     draft_id: string;

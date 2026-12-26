@@ -910,13 +910,13 @@
     "**/*.generated.ts"
   ],
   "removal_policy": {
-    "description": "Every legacy allowlist entry must name an open removal ticket with due_version, or a permanent n/a exemption (migration-only reader, test helper, non-emitting boundary guard, legacy display vocabulary). #513 permits integration only. Migration sign-off is required before publishing 1.89.0.",
+    "description": "Every legacy allowlist entry must name an open removal ticket with due_version, or a permanent n/a exemption (migration-only reader, test helper, non-emitting boundary guard, legacy display vocabulary). #513 permits integration only. Migration sign-off is required before any v1.89 release.",
     "tickets": {
       "#513": {
         "state": "open",
-        "due_version": "1.89.1",
+        "due_version": "1.89.2",
         "blocks_release": true,
-        "description": "Reconcile execution history and v1 templates before releasing 1.89.0"
+        "description": "Reconcile execution history and v1 templates before release. Allow 1.89.1 integration only."
       }
     },
     "retired_tickets": [

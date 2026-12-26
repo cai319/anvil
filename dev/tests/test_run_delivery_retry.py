@@ -14,7 +14,7 @@ from anvil.services import run_delivery
 from anvil.util import now_iso, parse_utc
 
 from tests.graph.conftest import make_env, seed_task_run
-from tests.graph.test_run_delivery_flow import _busy_role, _setup
+from tests.graph.test_run_delivery_flow import _busy_role, _settle, _setup
 
 pytest.importorskip("anvil.graph")
 
@@ -308,6 +308,7 @@ def test_dangling_skill_links_deliver_on_first_attempt(tmp_path, monkeypatch):
         assert mgr.enqueue_run_delivery(conn, run["id"], priority=20)["queued"]
         _free_role(role)
         mgr.reconcile_persisted_deliveries(conn)
+        _settle(role)
         row = run_delivery.get(conn, run["id"])
         assert (row["status"], row["attempts"]) == ("delivered", 1)
         assert len(calls["spawn"]) == 1

@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from .. import config
 from ..definition_schema import definition_schema_version
 from ..util import ConflictError, jdumps, jloads, new_id, now_iso
-from . import interrupt_policy
+from . import interrupt_policy, workflow_quality
 from . import ledger
 from . import mention_intent
 from .mention_intent import MentionContext
@@ -750,6 +750,12 @@ def update_draft(conn: sqlite3.Connection, did: str, tree: dict,
         raise ConflictError("workflow draft missing source_task")
     from . import template_workflow
     from . import workflow as workflow_service
+    # Legacy graph editors only send the fields they understand. Explicit []
+    # removes the arrangements. Omission must not silently drop them.
+    original = draft.get("tree") or {}
+    for field in (workflow_quality.PLAN, "quality_review_refs"):
+        if field in original and field not in tree:
+            tree = {**tree, field: original[field]}
     if str(by).startswith("agent:") and tree.get("brief_coverage_acknowledged"):
         raise ConflictError(
             "brief coverage acknowledgment is human-only; remove the marker")
@@ -780,11 +786,15 @@ def update_draft(conn: sqlite3.Connection, did: str, tree: dict,
             metrics_source="workflow_draft_update")
         workflow_service.validate_definition(conn, tree, task_id=source_task)
         workflow_service.validate_role_coverage(conn, source_task, tree)
-    conn.execute(
+    cur = conn.execute(
         "UPDATE board_drafts SET goal=COALESCE(?, goal), workspace_id=COALESCE(?, workspace_id), "
-        "tree_json=?, tree_schema_version=? WHERE id=?",
-        (goal, workspace_id, jdumps(tree), definition_schema_version(tree), did),
+        "tree_json=?, tree_schema_version=? WHERE id=? AND status='pending' AND tree_json=?",
+        (goal, workspace_id, jdumps(tree), definition_schema_version(tree), did, draft["tree_json"]),
     )
+    if not cur.rowcount:
+        raise ConflictError("草案已更新或已处置，请刷新后再编辑")
+    _materialize_draft_todo(conn, draft_id=did, goal=goal or draft["goal"],
+                            source_task=source_task, kind="workflow", now=now_iso())
     ledger.emit_activity(
         conn, task_id=source_task,
         role_slug=by,
@@ -824,6 +834,7 @@ def _decorate_draft(d: dict, conn: sqlite3.Connection | None = None) -> dict:
             if isinstance(slot, dict)
         ]
     if (d.get("kind") or "tasks") == "workflow" and isinstance(tree, dict):
+        d["draft_revision"] = workflow_quality.revision(d)
         persisted = jloads(
             d.get("evidence_coverage_matrix_json"), None)
         if isinstance(persisted, dict):
@@ -1348,7 +1359,9 @@ def _queue_role_continuations(conn, outcomes: dict) -> None:
 
 def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
             *, restart_running: bool = False, restart_reason: str | None = None,
-            restart_note: str | None = None) -> dict:
+            restart_note: str | None = None,
+            quality_review_plan: list[dict] | None = None,
+            expected_draft_revision: str | None = None) -> dict:
     # #479: draft approval is a protected L1 human-only gate. The API/use-case
     # layer already requires a human principal; keep the service seam closed too.
     if str(by or "human") != "human":
@@ -1382,6 +1395,7 @@ def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
                         f"{current if current is not None else 'unconfirmed'}; "
                         "regenerate the draft against the current brief before approval")
         drafts.append(draft)
+    workflow_quality.prepare_approval(drafts, quality_review_plan, expected_draft_revision)
     # 角色建议必须先于工作流审批解决。preflight 在任何写入前拦截，
     # 防止 workflow 先执行、角色建议后批准变成无声 no-op。
     for draft in drafts:
@@ -1475,6 +1489,7 @@ def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
             from . import clarification as clarification_service
             clarification_service.enforce_plan_shape(
                 conn, draft["source_task"], approval_tree)
+            workflow_quality.validate(conn, approval_tree)
             blockers = role_suggestion_blockers(
                 conn, draft["source_task"], include_unconsumed=True)
             if blockers:
@@ -1555,6 +1570,7 @@ def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
                 approved_by=by,
                 restart_running=restart_running, restart_reason=restart_reason,
                 restart_note=restart_note, draft_id=did, sync_participants=True,
+                reviewed_draft=draft,
                 evidence_coverage_matrix=approval_matrix)
             if template_layer and created_wf:
                 template_bindings[did]["workflow_id"] = created_wf.get("id")

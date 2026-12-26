@@ -136,7 +136,7 @@ function fixture() {
   };
 
   const viewModel = buildWorkflowViewModel(slices, workflow, execution);
-  return { workflow, viewModel };
+  return { workflow, viewModel, slices, execution };
 }
 
 function taskModel(
@@ -238,4 +238,35 @@ describe("workflow views render consistently from one WorkflowViewModel", () => 
     expect(html).toContain("图谱");
     expectSharedSlicesFields(html);
   });
+});
+
+it("keeps the cycle and slice in sync with the current attempt on all three views", () => {
+  const { workflow, slices, execution } = fixture();
+  Object.assign(slices.slices[1], {
+    waiting_for_human: false, pending_decision_id: null, subagent_hint: true, run_id: "current",
+  });
+  const running = execution.slices.slices[0];
+  running.run_id = "current";
+  for (const activity of ["subagent", "reply", "delivery"] as const) {
+    const viewModel = buildWorkflowViewModel(slices, workflow, execution,
+      { current: { activity, held: false } });
+    for (const mode of ["graph", "list", "exec"] as const) {
+      const html = renderToStaticMarkup(createElement(TaskWorkflowPanel, {
+        model: taskModel(workflow, viewModel, mode),
+      }));
+      expect(html, mode).toContain("只读子代理");
+      expect(html, mode).toContain(`data-wait="${activity}"`);
+      if (mode === "exec") {
+        expect(html.split(`data-wait="${activity}"`), mode).toHaveLength(3);
+      }
+    }
+  }
+  running.run_id = "older";
+  const viewModel = buildWorkflowViewModel(slices, workflow, execution,
+    { current: { activity: "subagent", held: true } });
+  const html = renderToStaticMarkup(createElement(TaskWorkflowPanel, {
+    model: taskModel(workflow, viewModel, "exec"),
+  }));
+  expect(html).toContain("只读子代理");
+  expect(html).not.toContain('data-wait="subagent"');
 });

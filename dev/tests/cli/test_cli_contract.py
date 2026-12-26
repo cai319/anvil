@@ -27,6 +27,9 @@ def _plain(text: str) -> str:
 
 # 契约映射表（§7.2 命令 → REST）。args 为 CLI 调用参数（不含 `anvil` 前缀）。
 CONTRACT = {
+    "quality list": (["quality","list","--task","T1"], "GET", f"{API}/tasks/T1/quality-reviews"),
+    "quality act": (["quality","act","Q1","respond","--task","T1","--version","2",
+                    "--note","已核对"], "POST", f"{API}/tasks/T1/quality-reviews/Q1/actions"),
     "task list": (["task", "list"], "GET", f"{API}/tasks"),
     "task show": (["task", "show", "T-0001"], "GET", f"{API}/tasks/T-0001"),
     "task create": (["task", "create", "hello"], "POST", f"{API}/tasks"),
