@@ -298,6 +298,10 @@ class AdvancePhases:
             # 看门狗不得再自动 resume，否则会绕过上限形成无限重启循环。
             if int(r["run_recovery_exhausted"] or 0):
                 continue
+            # Restart recovery owns backoff, queued deliveries and retry limits.
+            if (r["run_suspend_kind"] == runs_service.SUSPEND_SYSTEM_RESTART
+                    and config.RESTART_RECOVERY_RECURRING):
+                continue
             # 等待人类决策不是“卡住”：保持挂起，human 回复后由 mention 端点唤醒。
             # suspend_kind=waiting_human 是权威分类；即使 @human 提醒已被别的活动
             # 隐藏，也不得走自动恢复。
@@ -337,12 +341,18 @@ class AdvancePhases:
             if (r["slice_kind"] == "split_plan"
                     and workflow_common.split_waiting_for_approval(conn, r["task_id"])):
                 continue
+            output = False
             if r["run_suspend_kind"] == "idle":
                 mgr = self._get_daemon()
                 waiting = getattr(mgr, "waiting_for_background_agents", None)
                 if (getattr(mgr, "enabled", False) and callable(waiting)
                         and waiting(r["role_slug"], r["run_id"]) is True):
                     continue
+                receipt = getattr(mgr, "turn_output_at", None)
+                if callable(receipt) and getattr(mgr, "enabled", False):
+                    stamp = parse_utc(receipt(r["role_slug"], r["run_id"]))
+                    baseline = parse_utc(r["last_nudge_at"] or r["started_at"])
+                    output = bool(stamp and baseline and baseline < stamp <= now)
             nudge_count = int(r["nudge_count"] or 0)
             recovery_count = int(r["recovery_count"] or 0)
             run_failure = r["run_failure_class"]
@@ -366,7 +376,14 @@ class AdvancePhases:
                     failure_class, failure_class=failure_class,
                     daemon=self._get_daemon())
                 continue
-            if nudge_count >= config.STEP_MAX_NUDGES:
+            # A new output receipt can extend this attempt, never the total
+            # wake budget. Without a hard cap retain the legacy attempt limit.
+            # Even after an exempt outage, bound output-based nudges themselves.
+            can_continue = (
+                output and not run_failure and config.STEP_MAX_NUDGES > 0
+                and config.STEP_WAKE_BUDGET_ENFORCE and config.STEP_WAKE_BUDGET > 0
+                and not step_wake_budget.nudge_exhausted(nudge_count, 0))
+            if nudge_count >= config.STEP_MAX_NUDGES and not can_continue:
                 failure_class = provider or "step_stalled"
                 workflow_service.fail_step(
                     conn, r["workflow_id"], r["step_id"],
@@ -391,12 +408,15 @@ class AdvancePhases:
                 ids = "、".join(c["id"] for c in wait["children"][:3])
                 detail = (f"仍在等待委派 {ids}；若长期无产出，@human 说明情况并请求处理，"
                           "不要重复创建同一委派。")
+            elif output:
+                detail = ("已收到上轮输出回执。先核对已有成果，只继续剩余工作。"
+                          "满足验收条件后提交，无法继续时说明阻塞原因并请求协助。")
             else:
                 detail = "请先检查最近反馈是否已处理，再继续或提交。"
             dispatch_service.append_wake_note(
                 conn, r["run_id"],
                 f"[{marker}] 步骤 {r['step_id']} 已超过 "
-                f"{int(nudge_seconds)} 秒未推进；{detail}",
+                f"{int(nudge_seconds)} 秒未提交；{detail}",
                 once_marker=marker)
             conn.commit()
             if not self._pump(r["run_id"], "resume"):
@@ -408,7 +428,8 @@ class AdvancePhases:
                 task_id=r["task_id"],
                 action="step_nudge",
                 payload=__import__("json").dumps({"workflow_id": r["workflow_id"],
-                                           "step_id": r["step_id"]}, ensure_ascii=False),
+                                           "step_id": r["step_id"],
+                                           "output_observed": output}, ensure_ascii=False),
                 now=now.isoformat())
             conn.commit()
 

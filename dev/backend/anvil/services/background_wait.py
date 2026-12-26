@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from time import monotonic
 
 from .. import config, diagnostics
+from ..util import now_iso
 
 # Allow quiet work beyond the default 15-minute idle recycle window.
 QUIET_SECONDS = 30 * 60
@@ -180,3 +181,58 @@ class BackgroundWait:
                         agent.total_tokens = max(agent.total_tokens, native.total_tokens)
                         agent.tool_uses = max(agent.tool_uses, native.tool_uses)
                         del self._agents[agent.task_id]
+
+
+class TurnOutput:
+    """One delivery's observed output, not proof of acceptance or current activity.
+
+    Written under the role lock. Readers use only the immutable snapshot. Never
+    keep paths, file contents or command text, and ignore unpaired tool results.
+    """
+
+    def __init__(self) -> None:
+        self._owner = (None, 0)
+        self._pending: set[str] = set()
+        self._snapshot = None
+
+    def begin(self, run_id: str | None, generation: int) -> None:
+        self._snapshot = None
+        self._owner = (run_id, generation)
+        self._pending.clear()
+
+    def at(self, run_id: str, generation: int) -> str | None:
+        receipt = self._snapshot
+        return receipt[2] if receipt and receipt[:2] == (run_id, generation) else None
+
+    def observe(self, run_id: str | None, generation: int, event: dict,
+                finished: tuple[str, str] | None) -> None:
+        if finished and event.get("status") == "completed":
+            if self._owner == (finished[0], generation):
+                self._snapshot = (*self._owner, now_iso())
+            return
+        if not run_id or self._owner != (run_id, generation) or event.get("parent_tool_use_id"):
+            return
+        kind = event.get("type")
+        if kind == "result":
+            self._pending.clear()
+            if event.get("is_error"):
+                self._snapshot = None
+            return
+        message = event.get("message")
+        blocks = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(blocks, list):
+            return
+        for block in blocks:
+            if not isinstance(block, dict):
+                continue
+            if (kind == "assistant" and block.get("type") == "tool_use"
+                    and block.get("name") in ("Write", "Edit", "MultiEdit")):
+                key = block.get("id")
+                if isinstance(key, str) and key and len(self._pending) < 128:
+                    self._pending.add(key)
+            elif kind == "user" and block.get("type") == "tool_result":
+                key = block.get("tool_use_id")
+                if isinstance(key, str) and key in self._pending:
+                    self._pending.remove(key)
+                    if not block.get("is_error") and not event.get("is_error"):
+                        self._snapshot = (*self._owner, now_iso())

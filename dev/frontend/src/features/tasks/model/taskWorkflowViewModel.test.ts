@@ -426,7 +426,7 @@ describe("live run waits", () => {
   });
 
   it("keeps quiet waits gray and distinguishes held capacity from computation", () => {
-    for (const activity of ["idle", "reply", "delegation", "return"] as const) {
+    for (const activity of ["idle", "reply", "delegation", "return", "output"] as const) {
       const meta = displayStepMeta({ status: "running", runWait: { activity, held: false } });
       expect(meta).toMatchObject({ tone: "gray", marker: activity });
     }

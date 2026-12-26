@@ -10,7 +10,7 @@ import logging
 from datetime import datetime, timezone
 
 from .. import config, run_status, slo_metrics
-from ..services import clarification
+from ..services import canonical_steps, clarification
 from ..services import daemon as daemon_service
 from ..services import dispatch as dispatch_service
 from ..services import ledger
@@ -181,10 +181,8 @@ class RestartRecoveryPhases:
             attempts = int(run.get("recovery_count") or 0) + 1
             # 步骤 run 必须仍与 running step 绑定；孤立的旧 run 交给 reap 路径处理。
             if run.get("step_id"):
-                step = conn.execute(
-                    "SELECT status, run_id FROM workflow_steps "
-                    "WHERE workflow_id=? AND step_id=?",
-                    (run.get("workflow_id"), run["step_id"])).fetchone()
+                step = canonical_steps.get_step_row(
+                    conn, run.get("workflow_id"), run["step_id"])
                 if (step is None or step["status"] != "running"
                         or step["run_id"] != run_id):
                     continue

@@ -198,11 +198,14 @@ class ReapPhases:
         rows = conn.execute(
             f"""SELECT r.id, r.status AS run_status
                  FROM runs r
+                 LEFT JOIN workflow_slices c
+                   ON c.workflow_id=r.workflow_id AND c.slice_id=r.step_id
                  LEFT JOIN workflow_steps s
-                   ON s.workflow_id=r.workflow_id AND s.step_id=r.step_id
+                   ON c.slice_id IS NULL AND s.workflow_id=r.workflow_id AND s.step_id=r.step_id
                 WHERE r.status IN ({run_status.sql_list(run_status.DISPATCHABLE_RUN_STATUSES)})
                   AND r.workflow_id IS NOT NULL AND r.step_id IS NOT NULL
-                  AND (s.step_id IS NULL OR s.status != 'running' OR s.run_id != r.id)"""
+                  AND (COALESCE(c.status,s.status) IS NOT 'running'
+                       OR COALESCE(c.run_id,s.run_id) IS NOT r.id)"""
         ).fetchall()
         for row in rows:
             dispatch_service.clear_inbound_context_returns(conn, row["id"])

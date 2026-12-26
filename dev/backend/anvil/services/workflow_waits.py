@@ -28,6 +28,7 @@ def run_waits(conn, workflow: dict) -> dict:
     manager = daemon.get_manager()
     snapshot = getattr(manager, "run_wait_snapshot", None)
     writing = getattr(manager, "delivery_in_progress", None)
+    output = getattr(manager, "turn_output_at", None)
     result = {}
     for rid, step, role, status, kind in rows:
         if owners.get(rid) != (step, role) or kind == runs.SUSPEND_WAITING_HUMAN:
@@ -52,6 +53,8 @@ def run_waits(conn, workflow: dict) -> dict:
                     replies = _pending_replies(conn, workflow["task_id"])
                 if rid in replies:
                     activity = "reply"
+                elif output and output(role, rid):
+                    activity = "output"
         result[rid] = {"activity": activity, "held": held}
     return result
 

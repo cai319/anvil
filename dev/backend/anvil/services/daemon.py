@@ -137,6 +137,21 @@ class DaemonManager(DeliveryQueueMixin, ContextEngineMixin,
             return False, None
         return active, held
 
+    def turn_output_at(self, role: str, run_id: str) -> str | None:
+        r = self._roles.get(role)
+        if r is None or r.current_run_id not in (None, run_id):
+            return None
+        proc, generation = r.proc, r.proc_generation
+        stamp = r.turn_output.at(run_id, generation)
+        if stamp and proc is not None:
+            try:
+                if (proc.poll() is None and self._roles.get(role) is r
+                        and r.proc is proc and r.proc_generation == generation):
+                    return stamp
+            except OSError:
+                pass
+        return None
+
     def waiting_for_background_agents(self, role: str, run_id: str, *,
                                       report: bool = True) -> bool:
         r = self._roles.get(role)

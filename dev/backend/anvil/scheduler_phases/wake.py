@@ -168,12 +168,8 @@ class WakePhases:
             conn.commit()
             return
         if step["status"] == "pending":
-            retry = conn.execute(
-                "SELECT next_retry_at FROM workflow_steps "
-                "WHERE workflow_id=? AND step_id=?",
-                (req["workflow_id"], req["step_id"])).fetchone()
-            if retry is not None and retry["next_retry_at"]:
-                if str(retry["next_retry_at"]) > now_iso():
+            if step.get("next_retry_at"):
+                if str(step["next_retry_at"]) > now_iso():
                     # advance would skip on backoff and the wake would be lost.
                     self._wake_requeue(conn, req, "step retry backoff")
                     conn.commit()
@@ -183,7 +179,7 @@ class WakePhases:
             conn.commit()
             self._advance_workflows(conn)
             return
-        # workflow_steps.run_id 是权威绑定；历史/重置数据可能缺少 runs 上的
+        # 当前切片的 run_id 是权威绑定；历史/重置数据可能缺少 runs 上的
         # workflow_id/step_id，不能只按 run 字段反查。
         run = None
         if step.get("run_id"):

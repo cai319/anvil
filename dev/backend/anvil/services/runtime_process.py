@@ -631,6 +631,7 @@ class RuntimeProcessMixin:
                             return
                         generation, session = r.proc_generation, r.session_id
                         finished = r.background_wait.observe(r.current_run_id, generation, ev)
+                        r.turn_output.observe(r.current_run_id, generation, ev, finished)
                         if finished:
                             r.last_active = time.time()
                             r.active_subagents.pop(finished[1], None)
