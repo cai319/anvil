@@ -1,11 +1,13 @@
 """问题板 → 外部问题跟踪服务器提交 API。"""
 from __future__ import annotations
 
+from contextlib import closing
 import sqlite3
 
 import httpx
 import pytest
 
+from anvil import db
 from anvil.services import issue_tracker
 from tests.api.test_issue_board_api import (
     _agent_headers, _seed, finding_payload,
@@ -271,3 +273,44 @@ async def test_export_failure_records_history(client, app, monkeypatch):
     assert row is not None
     assert row[0] == "failed"
     assert "HTTP 500" in row[1]
+
+
+async def test_bulk_export_after_upgrading_existing_issue_board(client, app, monkeypatch):
+    """An existing v5 board predates quality reviews but already has both board markers."""
+    reviewer = await _seed(client, app)
+    await _configure(client)
+    fid = await _next_id(client, reviewer)
+    path = app.state.db_path
+    with closing(sqlite3.connect(path)) as conn, conn:
+        assert conn.execute(
+            "SELECT value FROM settings WHERE key='schema.issue_board_v1'"
+        ).fetchone() == ("1",)
+        assert conn.execute(
+            "SELECT status FROM schema_migrations WHERE migration_id='_migrate_issue_board_v1'"
+        ).fetchone() == ("applied",)
+        conn.execute("DROP TABLE workflow_quality_reviews")
+        conn.execute("DROP TABLE quality_review_history")
+        conn.execute("DROP TABLE quality_reviews")
+        conn.execute("DELETE FROM settings WHERE key='schema.quality_reviews_v1'")
+        conn.execute("DELETE FROM schema_migrations WHERE migration_id='_migrate_quality_reviews_v1'")
+
+    db.connect(path).close()
+    calls = []
+
+    def submit(endpoint, payload, timeout=15):
+        calls.append(payload)
+        return FakeResponse(200, {"code": 0, "msg": "ok", "data": [710]})
+
+    monkeypatch.setattr(issue_tracker, "_post_request", submit)
+    response = await client.post(f"{API}/tasks/T-IB/findings/external-submit",
+                                 json={}, headers=human_headers())
+    assert response.status_code == 200, response.text
+    assert len(response.json()["submitted"]) == 1
+    assert len(calls) == 1
+    with closing(db.connect(path)) as conn:
+        assert conn.execute(
+            "SELECT external_id FROM task_findings WHERE id=?", (fid,)
+        ).fetchone()[0] == "710"
+        assert conn.execute(
+            "SELECT COUNT(*) FROM task_finding_submissions WHERE finding_id=?", (fid,)
+        ).fetchone()[0] == 1

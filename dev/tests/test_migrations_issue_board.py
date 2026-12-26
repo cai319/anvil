@@ -1,7 +1,10 @@
 """问题板（Issue Board）迁移：tabs 开关、reviewers/board/findings 表。"""
 from __future__ import annotations
 
+from contextlib import closing
 import sqlite3
+
+import pytest
 
 from anvil import db
 
@@ -79,3 +82,77 @@ def test_finding_evidence_migration_is_additive_and_idempotent(tmp_path):
         assert marker is not None and marker["value"] == "1"
     finally:
         conn.close()
+
+
+def test_review_upgrade_preserves_data_and_repairs_partial_schema(tmp_path):
+    path = str(tmp_path / "reviews.db")
+    with closing(db.connect(path)) as conn, conn:
+        conn.execute("INSERT INTO tasks(id,title,created_at,updated_at) VALUES('t','Test','a','a')")
+        conn.execute(
+            "INSERT INTO quality_reviews(id,task_id,title,scope,mode,owner_role,peer_roles,"
+            "created_by,status,version,updated_at) VALUES "
+            "('r','t','Review','all','delegated','pm','[]','human','proposed',1,'a')")
+        conn.execute(
+            "INSERT INTO quality_review_history(review_id,version,actor,action,note,at) "
+            "VALUES('r',1,'human','create','keep','a')")
+        # Early 1.89.1 installations have review data but no independent marker.
+        conn.execute("DELETE FROM settings WHERE key='schema.quality_reviews_v1'")
+        conn.execute("DELETE FROM schema_migrations WHERE migration_id='_migrate_quality_reviews_v1'")
+        conn.execute("DROP TABLE workflow_quality_reviews")
+        conn.execute("DROP INDEX idx_quality_link")
+
+    for first_start in (True, False):
+        with closing(db.connect(path)) as conn:
+            assert db.schema_version(conn) == 5
+            assert _table_exists(conn, "workflow_quality_reviews")
+            indexes = {r["name"]: r["unique"] for r in conn.execute("PRAGMA index_list(quality_reviews)")}
+            assert indexes["idx_quality_task"] == 0 and indexes["idx_quality_link"] == 1
+            assert [tuple(r) for r in conn.execute(
+                "SELECT q.id, h.note FROM quality_reviews q "
+                "JOIN quality_review_history h ON q.id=h.review_id"
+            )] == [("r", "keep")]
+            assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+            assert conn.execute(
+                "SELECT value FROM settings WHERE key='schema.quality_reviews_v1'"
+            ).fetchone()[0] == "1"
+            assert tuple(conn.execute(
+                "SELECT status,attempts FROM schema_migrations "
+                "WHERE migration_id='_migrate_quality_reviews_v1'"
+            ).fetchone()) == ("applied", 1)
+            # The next startup must repair even when the marker is present.
+            if first_start:
+                conn.execute("DROP INDEX idx_quality_task")
+                conn.commit()
+
+
+def test_failed_review_upgrade_rolls_back_and_retries(tmp_path, monkeypatch):
+    from anvil.db import migrations
+
+    path = str(tmp_path / "retry.db")
+    with closing(db.connect(path)) as conn, conn:
+        conn.execute("DELETE FROM settings WHERE key='schema.quality_reviews_v1'")
+        conn.execute("DELETE FROM schema_migrations WHERE migration_id='_migrate_quality_reviews_v1'")
+        conn.execute("DROP TABLE workflow_quality_reviews")
+        conn.execute("DROP TABLE quality_review_history")
+        conn.execute("DROP TABLE quality_reviews")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(migrations, "QUALITY_REVIEW_DDL",
+                      (*migrations.QUALITY_REVIEW_DDL, "SELECT * FROM missing_review_dependency"))
+        with pytest.raises(sqlite3.OperationalError, match="missing_review_dependency"):
+            db.connect(path)
+
+    with closing(sqlite3.connect(path)) as conn:
+        assert not _table_exists(conn, "quality_reviews")
+        assert not conn.execute(
+            "SELECT 1 FROM settings WHERE key='schema.quality_reviews_v1'").fetchone()
+        assert conn.execute(
+            "SELECT status FROM schema_migrations WHERE migration_id='_migrate_quality_reviews_v1'"
+        ).fetchone() == ("failed",)
+
+    with closing(db.connect(path)) as conn:
+        assert _table_exists(conn, "quality_reviews")
+        assert tuple(conn.execute(
+            "SELECT status,attempts,last_error FROM schema_migrations "
+            "WHERE migration_id='_migrate_quality_reviews_v1'"
+        ).fetchone()) == ("applied", 2, None)

@@ -1067,43 +1067,6 @@ CREATE TABLE IF NOT EXISTS task_finding_boards (
     updated_at   TEXT NOT NULL
 );
 
--- Task-level quality decisions are opt-in, also available without an issue board.
-CREATE TABLE IF NOT EXISTS quality_reviews (
-    id TEXT PRIMARY KEY,
-    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-    title TEXT NOT NULL,
-    scope TEXT NOT NULL,
-    mode TEXT NOT NULL CHECK(mode IN ('delegated','specialist','independent')),
-    owner_role TEXT NOT NULL,
-    peer_roles TEXT NOT NULL,
-    created_by TEXT NOT NULL,
-    finding_id TEXT,
-    publisher_role TEXT,
-    status TEXT NOT NULL,
-    assignee TEXT,
-    version INTEGER NOT NULL,
-    updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_quality_task ON quality_reviews(task_id,status);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_quality_link ON quality_reviews(task_id,finding_id)
-    WHERE finding_id IS NOT NULL AND status NOT IN ('proposed','cancelled');
-CREATE TABLE IF NOT EXISTS workflow_quality_reviews (
-    workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
-    review_id TEXT NOT NULL UNIQUE REFERENCES quality_reviews(id) ON DELETE CASCADE,
-    PRIMARY KEY(workflow_id, review_id)
-);
-CREATE TABLE IF NOT EXISTS quality_review_history (
-    review_id TEXT NOT NULL REFERENCES quality_reviews(id) ON DELETE CASCADE,
-    version INTEGER NOT NULL,
-    actor TEXT NOT NULL,
-    action TEXT NOT NULL,
-    note TEXT NOT NULL,
-    at TEXT NOT NULL,
-    assigned_to TEXT,
-    snapshot TEXT,
-    PRIMARY KEY (review_id,version)
-);
-
 CREATE TABLE IF NOT EXISTS task_findings (
     id               TEXT PRIMARY KEY,
     task_id          TEXT NOT NULL,
@@ -1145,6 +1108,46 @@ CREATE INDEX IF NOT EXISTS idx_task_findings_task_status
 CREATE INDEX IF NOT EXISTS idx_task_reviewers_role
     ON task_reviewers(role_slug);
 """
+
+# Task-level reviews also work without an issue board. Keep their DDL
+# independent of schema.issue_board_v1, already set on older v5 installations.
+QUALITY_REVIEW_DDL = (
+    """CREATE TABLE IF NOT EXISTS quality_reviews (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        mode TEXT NOT NULL CHECK(mode IN ('delegated','specialist','independent')),
+        owner_role TEXT NOT NULL,
+        peer_roles TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        finding_id TEXT,
+        publisher_role TEXT,
+        status TEXT NOT NULL,
+        assignee TEXT,
+        version INTEGER NOT NULL,
+        updated_at TEXT NOT NULL
+    )""",
+    """CREATE INDEX IF NOT EXISTS idx_quality_task ON quality_reviews(task_id,status)""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS idx_quality_link ON quality_reviews(task_id,finding_id)
+        WHERE finding_id IS NOT NULL AND status NOT IN ('proposed','cancelled')""",
+    """CREATE TABLE IF NOT EXISTS workflow_quality_reviews (
+        workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
+        review_id TEXT NOT NULL UNIQUE REFERENCES quality_reviews(id) ON DELETE CASCADE,
+        PRIMARY KEY(workflow_id, review_id)
+    )""",
+    """CREATE TABLE IF NOT EXISTS quality_review_history (
+        review_id TEXT NOT NULL REFERENCES quality_reviews(id) ON DELETE CASCADE,
+        version INTEGER NOT NULL,
+        actor TEXT NOT NULL,
+        action TEXT NOT NULL,
+        note TEXT NOT NULL,
+        at TEXT NOT NULL,
+        assigned_to TEXT,
+        snapshot TEXT,
+        PRIMARY KEY (review_id,version)
+    )""",
+)
 
 # HITL 治理 HumanTodo（v1.83 H3）：以 (object_type, object_id, action) 唯一
 # 的人工待办物化表。既有 v5 库通过 _migrate_human_todos_v1 幂等创建，
