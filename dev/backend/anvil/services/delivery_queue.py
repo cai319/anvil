@@ -992,9 +992,7 @@ class DeliveryQueueMixin(DeliveryWriterMixin):
                 None)
             if due_index is None:
                 break
-            item = r.queue.pop(due_index)
-            # 一次唤醒的上下文去重缓存：投影与上下文包共享，末尾统一提交命中。
-            item.wake_memo = WakeMemo()
+            item = r.queue[due_index]
             drop_reason = self._delivery_status(conn, item.run_id)[1]
             if drop_reason:
                 self._queue_drop(conn, r, item, drop_reason)
@@ -1002,7 +1000,12 @@ class DeliveryQueueMixin(DeliveryWriterMixin):
                     run_delivery.mark_dropped(
                         conn, item.run_id, drop_reason,
                         claim=getattr(item, "delivery_claim", None))
+                # Publish dequeue only after recording why the wake was dropped.
+                r.queue.pop(due_index)
                 continue
+            r.queue.pop(due_index)
+            # 一次唤醒的上下文去重缓存：投影与上下文包共享，末尾统一提交命中。
+            item.wake_memo = WakeMemo()
             if item.lazy and item.run_id:
                 if not self._resolve_lazy_item(conn, r, item):
                     active = (run_delivery.active_for_run(conn, item.run_id)

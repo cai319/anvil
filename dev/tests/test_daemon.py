@@ -1364,7 +1364,7 @@ def test_tool_eperm_exit_callback_carries_runtime_env_error(env):
     assert _wait(lambda: not mgr.status("qa-role")["alive"], timeout=5)
 
 
-def test_terminal_queued_run_is_not_delivered(env):
+def test_terminal_queued_run_is_not_delivered(env, monkeypatch):
     """排队期间 run 已 failed/abandoned：flush 必须丢弃，不能把角色设为 busy。"""
     conn, mgr, fake, log = env
     task = tasks_service.create(conn, title="Task A")
@@ -1374,6 +1374,15 @@ def test_terminal_queued_run_is_not_delivered(env):
     _deliver(mgr, conn, fake, log, ra["id"], "A1", task_id=task["id"],
              extra_env={"FAKE_TURN_DELAY": "1.0"})
     assert _wait(lambda: mgr.status("qa-role")["status"] == "busy", timeout=2)
+    # Capture the previously intermittent status read during the drop audit.
+    during_drop = []
+    drop = mgr._queue_drop
+
+    def capture(*args):
+        during_drop.append(mgr.status("qa-role"))
+        return drop(*args)
+
+    monkeypatch.setattr(mgr, "_queue_drop", capture)
     _deliver(mgr, conn, fake, log, rb["id"], "SHOULD-NOT-RUN", task_id=task["id"])
     runs_service.set_status(conn, rb["id"], "failed", ended_at=time.strftime(
         "%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()), failure_class="test")
@@ -1381,6 +1390,9 @@ def test_terminal_queued_run_is_not_delivered(env):
     assert _wait(lambda: mgr.status("qa-role")["queue_len"] == 0, timeout=8)
     st = mgr.status("qa-role")
     assert st["current_run_id"] is None
+    assert len(during_drop) == 1
+    assert during_drop[0]["current_run_id"] is None
+    assert during_drop[0]["queue_len"] == 1
     assert _run_status(mgr.db_path, rb["id"]) == "failed"
     body = _role_log(rb["id"], conn)
     assert "SHOULD-NOT-RUN" not in body

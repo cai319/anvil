@@ -1213,6 +1213,9 @@ class ContextEngineMixin:
                     if recycle_reason:
                         self._recycle_process_locked(
                             r, recycle_reason, conn=conn)
+                    # Status reads do not take the role lock. Retire the finished
+                    # turn before exposing any change to the next queue item.
+                    self._clear_current_locked(r)
                     self._flush_next_locked(conn, r)
                 self._release_reminder_process(conn, r, run_id, reminder_row)
         finally:
