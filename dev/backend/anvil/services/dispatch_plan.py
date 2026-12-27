@@ -525,10 +525,13 @@ def load_snapshot(conn: sqlite3.Connection, wid: str, *,
     else:
         now_dt = now
     wf_row = conn.execute(
-        "SELECT * FROM workflows WHERE id=?", (wid,)).fetchone()
+        "SELECT w.*, s.version AS _schedule_version FROM workflows w "
+        "LEFT JOIN workflow_schedule s ON s.workflow_id=w.id WHERE w.id=?",
+        (wid,)).fetchone()
     if wf_row is None:
         raise LookupError(f"workflow not found: {wid}")
     wf = dict(wf_row)
+    schedule_version = wf.pop("_schedule_version")
     task_id = str(wf.get("task_id") or "")
     task_row = None
     if task_id:
@@ -606,6 +609,7 @@ def load_snapshot(conn: sqlite3.Connection, wid: str, *,
         "workflow_id": wid,
         "workflow": wf_payload,
         "workflow_row": wf,
+        "schedule_version": schedule_version,
         "task": task,
         "steps_by_id": steps_by_id,
         "step_rows": step_rows,
@@ -1596,19 +1600,6 @@ def commit_plan(conn: sqlite3.Connection, plan: Mapping, *,
     if started_tx:
         conn.execute("BEGIN IMMEDIATE")
     try:
-        # An operator can pause the workflow while BEGIN IMMEDIATE waits.
-        wf_row = conn.execute(
-            "SELECT status FROM workflows WHERE id=?", (wid,)).fetchone()
-        if wf_row is None or str(wf_row["status"] or "") != "running":
-            if started_tx:
-                conn.rollback()
-            return {
-                "started": [], "waiting_human": [], "failed": [],
-                "deferred": [], "skipped": [
-                    str(action.get("slice_id") or "")
-                    for action in (plan.get("actions") or [])],
-                "changed": False, "note": "workflow_not_running",
-            }
         conn.execute(f"SAVEPOINT {savepoint}")
     except BaseException:
         if started_tx:
@@ -1616,6 +1607,44 @@ def commit_plan(conn: sqlite3.Connection, plan: Mapping, *,
         raise
     token = _PLAN_COMMIT_DEPTH.set(_PLAN_COMMIT_DEPTH.get() + 1)
     try:
+        if not snap:
+            raise ConflictError("dispatch requires a plan snapshot")
+        # A pending Slice alone cannot prove its dependencies or owner stayed
+        # unchanged while waiting for the writer. Check the whole plan once.
+        current = conn.execute(
+            "SELECT w.status, w.task_id, t.status AS task_status, t.archived_at, "
+            "s.version FROM workflows w JOIN tasks t ON t.id=w.task_id "
+            "LEFT JOIN workflow_schedule s ON s.workflow_id=w.id WHERE w.id=?",
+            (wid,)).fetchone()
+        note = None
+        if not current or current["status"] != "running":
+            note = "workflow_not_running"
+        elif (current["archived_at"] is not None
+              or current["task_status"] in ("done", "closed", "in_review")):
+            note = "task_inactive"
+        elif current["version"] is None:
+            # A lost marker must not make two unversioned graphs compare
+            # equal. Repair only the marker, then replan on the next tick.
+            conn.execute("INSERT INTO workflow_schedule(workflow_id, version) "
+                         "VALUES (?,randomblob(16))", (wid,))
+            note = "schedule_repaired"
+        elif (wid != snap["workflow_id"] or current["task_id"] != wf["task_id"]
+              or current["version"] != snap.get("schedule_version")):
+            note = "stale_plan"
+        if note:
+            conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+            if started_tx:
+                if note == "schedule_repaired" and commit:
+                    conn.commit()
+                elif note != "schedule_repaired":
+                    conn.rollback()
+            return {
+                "started": [], "waiting_human": [], "failed": [],
+                "deferred": [], "skipped": [
+                    str(action.get("slice_id") or "")
+                    for action in (plan.get("actions") or [])],
+                "changed": False, "note": note,
+            }
         actions = list(plan.get("actions") or [])
         # Collect deferred events/audits separately so they execute even when
         # no Slice starts (e.g. provider circuit / freeze observations).

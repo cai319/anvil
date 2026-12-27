@@ -797,3 +797,86 @@ def test_workflow_paused_before_write_lock_does_not_start_a_slice(tmp_path, monk
         assert not conn.execute("SELECT 1 FROM runs WHERE workflow_id=?", (wid,)).fetchone()
     finally:
         harness.close()
+
+
+@pytest.mark.parametrize("mutation", ["role", "aba", "archive", "task_done", "wrong_workflow"])
+def test_dispatch_rejects_stale_plan_without_any_side_effects(tmp_path, monkeypatch, mutation):
+    harness = ScenarioHarness(tmp_path, monkeypatch)
+    try:
+        conn = harness.conn
+        tid = harness.create_task()
+        wid = harness.create_workflow(tid, {"steps": [
+            {"id": "S1", "title": "build", "role": "developer"},
+            {"id": "S2", "title": "parallel", "role": "tester"},
+        ]})["id"]
+        plan = dispatch_plan.build_plan(conn, wid)
+        assert len(plan["dispatches"]) == 2
+        conn.commit()
+        with sqlite3.connect(harness.db_path) as writer:
+            if mutation == "role":
+                writer.execute("UPDATE workflow_slices SET role_slug='tester' "
+                               "WHERE workflow_id=? AND slice_id='S1'", (wid,))
+            elif mutation == "aba":
+                for status in ("paused", "running"):
+                    writer.execute("UPDATE workflows SET status=? WHERE id=?", (status, wid))
+            elif mutation == "archive":
+                writer.execute("UPDATE tasks SET archived_at=updated_at WHERE id=?", (tid,))
+            elif mutation == "task_done":
+                writer.execute("UPDATE tasks SET status='done' WHERE id=?", (tid,))
+            else:
+                plan["_snapshot"]["workflow_id"] = "another-workflow"
+        calls = []
+        result = dispatch_plan.commit_plan(conn, plan, starter=lambda *a: calls.append(a))
+        assert not calls
+        assert not conn.in_transaction
+        assert not result["changed"] and not result["started"]
+        assert set(result["skipped"]) == {"S1", "S2"}
+        assert not leases.for_workflow(conn, wid)
+        assert not conn.execute("SELECT 1 FROM runs WHERE workflow_id=?", (wid,)).fetchone()
+        if mutation == "aba":
+            assert set(harness.advance(wid)["started"]) == {"S1", "S2"}
+    finally:
+        harness.close()
+
+
+def test_stale_plan_cannot_commit_or_discard_the_outer_write(tmp_path, monkeypatch):
+    harness = ScenarioHarness(tmp_path, monkeypatch)
+    try:
+        conn = harness.conn
+        wid = harness.create_workflow(harness.create_task(), {"steps": [
+            {"id": "S1", "title": "build", "role": "developer"},
+        ]})["id"]
+        plan = dispatch_plan.build_plan(conn, wid)
+        conn.commit()
+        conn.execute("UPDATE workflow_steps SET title='edited' WHERE workflow_id=?", (wid,))
+        result = dispatch_plan.commit_plan(
+            conn, plan, starter=harness.executor._starter_for(conn, wid), commit=False)
+        assert not result["started"] and conn.in_transaction
+        sql = "SELECT title FROM workflow_steps WHERE workflow_id=?"
+        assert conn.execute(sql, (wid,)).fetchone()[0] == "edited"
+        conn.rollback()
+        assert conn.execute(sql, (wid,)).fetchone()[0] == "build"
+    finally:
+        harness.close()
+
+
+def test_missing_schedule_marker_forces_fresh_plan_before_dispatch(tmp_path, monkeypatch):
+    harness = ScenarioHarness(tmp_path, monkeypatch)
+    try:
+        conn = harness.conn
+        wid = harness.create_workflow(harness.create_task(), {"steps": [
+            {"id": "S1", "title": "build", "role": "developer"},
+        ]})["id"]
+        conn.execute("DELETE FROM workflow_schedule WHERE workflow_id=?", (wid,))
+        conn.commit()
+        plan = dispatch_plan.build_plan(conn, wid)
+        conn.execute("UPDATE workflow_slices SET role_slug='tester' WHERE workflow_id=?", (wid,))
+        conn.commit()
+        result = dispatch_plan.commit_plan(
+            conn, plan, starter=harness.executor._starter_for(conn, wid))
+        assert not result["started"] and not conn.in_transaction
+        assert conn.execute("SELECT version FROM workflow_schedule WHERE workflow_id=?", (wid,)).fetchone()
+        assert harness.advance(wid)["started"] == ["S1"]
+        assert conn.execute("SELECT role_slug FROM runs WHERE workflow_id=?", (wid,)).fetchone()[0] == "tester"
+    finally:
+        harness.close()
