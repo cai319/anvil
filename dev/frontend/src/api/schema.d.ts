@@ -18254,6 +18254,11 @@ export interface components {
         TimelinePageOut: {
             /** Items */
             items: components["schemas"]["TimelineEventOut"][];
+            /**
+             * Replacements
+             * @description Updated mentions on incremental pages only. Replace loaded rows by key without changing pagination.
+             */
+            replacements?: components["schemas"]["TimelineEventOut"][];
             /** Next Cursor */
             next_cursor?: string | null;
             /**

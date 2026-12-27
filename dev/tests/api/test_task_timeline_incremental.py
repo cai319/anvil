@@ -301,3 +301,103 @@ async def test_timeline_after_id_handles_coarse_clock_digit_boundary_and_source_
     assert resp.status_code == 200, resp.text
     assert "activity-1000001" in {
         e["key"] for e in resp.json()["items"]}
+
+
+async def test_delta_reprojects_edit_and_withdraw_from_oldest_loaded_page(client, app):
+    """A read after a mutation must agree with a fresh read of the original."""
+    from contextlib import closing
+    from anvil.services import mentions
+
+    tid = "T-INC-MUTATION"
+    await _create_task(client, tid)
+    with closing(open_conn(app.state.db_path)) as conn:
+        parent = _insert_activity(conn, tid, kind="mention", role="qa", ts=_ts(0),
+                                  payload={"target": "pm", "message": "thread"})
+        sent = mentions.send(
+            conn, task_id=tid, sender="pm", body="original",
+            mentions=["human", "qa"], reply_to=parent, thread_id=str(parent),
+            intent_flags={"need_reply": True})
+        mid = sent["activity_id"]
+        conn.execute("UPDATE activities SET created_at=? WHERE id=?", (_ts(1), mid))
+        for i in range(2, 203):
+            anchor = _insert_activity(conn, tid, kind="comment", role="qa",
+                                      ts=_ts(i), payload={"body": "noise"})
+        conn.commit()
+        url = f"{API}/tasks/{tid}/timeline"
+        latest = (await client.get(url, params={"limit": 200},
+                                   headers=human_headers())).json()
+        older = (await client.get(url, params={"cursor": latest["next_cursor"]},
+                                  headers=human_headers())).json()
+        original = next(x for x in older["items"] if x["key"] == f"activity-{mid}")
+        assert original["payload"]["mention_state"] == "live"
+        assert "replacements" not in older
+        question = ('Please decide\n\n```anvil-questions\n'
+                    '{"questions":[{"text":"Pick","options":[{"key":"A","text":"A"},'
+                    '{"key":"B","text":"B"}],"recommend":"A"}]}\n```')
+        for message in (question, "second edit", None):
+            if message is not None:
+                tasks_service.edit_mention(conn, mid, actor="pm", message=message)
+            else:
+                tasks_service.withdraw_mention(conn, mid, actor="pm")
+            delta = (await _get_incremental(client, tid, f"activity-{anchor}")).json()
+            fresh = next(x for x in tasks_service.timeline(conn, tid)
+                         if x["key"] == original["key"])
+            assert delta["replacements"] == [fresh]
+            assert all(x["key"] != fresh["key"] for x in delta["items"])
+            assert fresh["thread_id"] == fresh["reply_to"] == str(parent)
+            payload = fresh["payload"]
+            assert payload["request_id"] == original["payload"]["request_id"]
+            assert payload["message"] == (message or "second edit")
+            if message == question:
+                assert payload["question_block"] == "renderable"
+        assert payload["mention_state"] == "suppressed"
+        assert payload["mention_reason"] == "withdrawn"
+        assert payload["delivery_states"] == {"human": "suppressed", "qa": "suppressed"}
+        again = (await _get_incremental(client, tid, f"activity-{anchor}")).json()
+        assert again == delta
+
+
+async def test_delta_never_projects_foreign_or_malformed_refs_and_keeps_cursor(client, app):
+    from contextlib import closing
+
+    tid, other = "T-INC-SCOPE", "T-INC-OTHER"
+    await _create_task(client, tid)
+    await _create_task(client, other)
+    with closing(open_conn(app.state.db_path)) as conn:
+        def mention(task, ts, **extras):
+            return _insert_activity(conn, task, kind="mention", role="pm", ts=_ts(ts),
+                                    payload={"target": "human", **extras})
+
+        def audit(ref):
+            conn.execute("INSERT INTO audit (task_id, role_slug, action, payload_json, "
+                         "created_at) VALUES (?,?, 'mention.edit', ?, ?)",
+                         (tid, "pm", json.dumps({"mention_id": ref}), _ts(4)))
+
+        foreign = mention(other, 0, message="private")
+        decision = mention(tid, 1, decision_id="D-1")
+        anchor = _insert_activity(conn, tid, kind="comment", role="qa", ts=_ts(2),
+                                  payload={"body": "anchor"})
+        in_page = mention(tid, 3)
+        _insert_activity(conn, tid, kind="mention.edit", role="pm", ts=_ts(4),
+                         payload={"mention_id": decision})
+        for bad in (foreign, anchor, in_page, True, None, -1, 0, "bad", "9" * 40,
+                    "+%s" % decision, float(decision), 2**63):
+            audit(bad)
+        audit(str(decision))  # Lookahead of page 1 must not be projected early.
+        audit(decision)
+        conn.execute("INSERT INTO sessions (token, role_slug, task_id, created_at) "
+                     "VALUES ('other-token', 'pm', ?, ?)", (other, _ts(0)))
+        conn.commit()
+        full = tasks_service.timeline(conn, tid)
+    first = (await _get_incremental(client, tid, f"activity-{anchor}", 14)).json()
+    assert not first.get("replacements")
+    assert first["has_more"]
+    second = (await _get_incremental(client, tid, first["next_cursor"], 14)).json()
+    assert second["next_cursor"] is None and not second["has_more"]
+    assert first["items"] + second["items"] == full[2:]
+    assert second["replacements"] == [full[0]]
+    assert "mention_state" not in second["replacements"][0]["payload"]
+    denied = await client.get(f"{API}/tasks/{tid}/timeline",
+                              params={"after_id": first["next_cursor"]},
+                              headers={"X-Anvil-Session": "other-token"})
+    assert denied.status_code == 403
