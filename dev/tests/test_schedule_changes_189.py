@@ -268,3 +268,32 @@ def test_step_failure_card_forces_reconciliation_with_no_graph_edit(fleet):
                       wraps=remed._reconcile_context_failure_cards) as check:
         _tick(sched)
     assert [c.args[1] for c in check.call_args_list] == [ids[0]]
+
+
+def test_sweep_slot_cannot_be_stolen_by_new_ids_between_cursor_and_tail(fleet):
+    conn, sched, ids = fleet
+    selector = sched._workflow_candidates
+    now = datetime.now(timezone.utc)
+    quiet = {"plan_summary": {"pending_count": 1, "blocked_count": 1,
+                              "blocked_by_reason": {"dependency": 1}}}
+
+    def observe():
+        selected = selector.select(conn, now)
+        for row in selected:
+            selector.observe(conn, row, quiet)
+        return {row["id"] for row in selected}
+
+    assert observe() == set(ids)
+    visited = set()
+    for i in range(len(ids)):
+        # Every new id sorts before the original second id and after the
+        # preceding arrival. New work must run without consuming sweep slots.
+        arrival = f"{ids[0]}-{i}"
+        _task(conn, arrival)
+        conn.execute("INSERT INTO workflows(id,task_id,definition_json,status,created_at,updated_at) "
+                     "VALUES (?, ?, '{}', 'running', 't', 't')", (arrival, arrival))
+        conn.commit()
+        selected = observe()
+        assert arrival in selected
+        visited.update(selected)
+    assert set(ids[1:]) <= visited
