@@ -406,6 +406,39 @@ describe("queryFetch", () => {
 });
 
 describe("queryFetch abort handling (#490)", () => {
+  it("keeps a signal-free reader alive and rejects a pre-cancelled read without fetching", async () => {
+    const owner = new AbortController();
+    const fetcher = vi.fn(async (signal: AbortSignal) => {
+      await Promise.resolve();
+      signal.throwIfAborted();
+      return "ok";
+    });
+    const first = queryFetch("list", fetcher, { signal: owner.signal });
+    const shared = queryFetch("list", fetcher);
+    owner.abort();
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+    await expect(shared).resolves.toBe("ok");
+    await expect(queryFetch("other", fetcher, { signal: owner.signal }))
+      .rejects.toMatchObject({ name: "AbortError" });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not write a late shared result through a session reset", async () => {
+    const oldSession = new AbortController();
+    let finish!: (value: string) => void;
+    const old = new Promise<string>(resolve => { finish = resolve; });
+    const first = queryFetch("inbox", () => old, { signal: oldSession.signal });
+    const shared = queryFetch("inbox", async () => "unused");
+    resetQueryCache();
+    const current = await queryFetch("inbox", async () => "new");
+    oldSession.abort();
+    finish("old");
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+    await expect(shared).resolves.toBe("old");
+    expect(current).toBe("new");
+    expect(peekQuery("inbox")).toBe("new");
+  });
+
   it("does not dedupe new readers onto an aborted in-flight request", async () => {
     const controller = new AbortController();
     let resolveOld: (value: string[]) => void = () => {};

@@ -366,30 +366,21 @@ def _slices(conn: sqlite3.Connection, workflow_id: str) -> list[dict]:
     return slices
 
 
-def _first_red_runs(conn: sqlite3.Connection, workflow_id: str) -> dict[str, dict]:
-    """每个 check_id 的首次红跑（base）。"""
-    first: dict[str, dict] = {}
+def _check_outcomes(conn: sqlite3.Connection, workflow_id: str) -> tuple[dict, dict]:
+    """Pair a first red only with a later green in the same physical scope."""
+    first, latest = {}, {}
     for row in conn.execute(
-            "SELECT * FROM check_ledger WHERE workflow_id=? AND record_type='run' "
-            "AND source='red' ORDER BY id", (workflow_id,)).fetchall():
-        data = _row_dict(row)
-        check_id = str(data.get("check_id") or "")
-        if check_id and check_id not in first:
-            first[check_id] = data
-    return first
-
-
-def _latest_green_runs(conn: sqlite3.Connection,
-                       workflow_id: str) -> dict[str, dict]:
-    latest: dict[str, dict] = {}
-    for row in conn.execute(
-            "SELECT * FROM check_ledger WHERE workflow_id=? AND record_type='run' "
-            "AND source='green' ORDER BY id", (workflow_id,)).fetchall():
-        data = _row_dict(row)
-        check_id = str(data.get("check_id") or "")
-        if check_id:
-            latest[check_id] = data
-    return latest
+            "SELECT scope_step_id, step_id, slice_key, check_id, kind, source, classification "
+            "FROM check_ledger WHERE workflow_id=? AND record_type='run' "
+            "AND source IN ('red','green') AND check_id IS NOT NULL AND check_id<>'' "
+            "ORDER BY id", (workflow_id,)):
+        key = (row["scope_step_id"] or row["step_id"], row["slice_key"],
+               row["check_id"], row["kind"])
+        if row["source"] == "red":
+            first.setdefault(key, row["classification"])
+        elif key in first:
+            latest[key] = row["classification"]
+    return first, latest
 
 
 def _false_pass_inputs(conn: sqlite3.Connection, workflow_id: str,
@@ -541,18 +532,14 @@ def report(conn: sqlite3.Connection, workflow_id: str) -> dict:
         raise LookupError(workflow_id)
     task_id = wf["task_id"]
     slices = _slices(conn, workflow_id)
-    first_red = _first_red_runs(conn, workflow_id)
-    green = _latest_green_runs(conn, workflow_id)
+    first_red, green = _check_outcomes(conn, workflow_id)
     mechanizable = _mechanizable(slices)
     n_total = sum(kind["count"] for kind in mechanizable.values()
                   if isinstance(kind, dict))
 
-    qualified = [check_id for check_id, row in first_red.items()
-                 if row.get("classification") == "valid_red"]
-    valid = [check_id for check_id in qualified
-             if (green.get(check_id) or {}).get("classification") == "passed"]
-    harness = [check_id for check_id, row in first_red.items()
-               if row.get("classification") == "harness_error"]
+    qualified = [key for key, result in first_red.items() if result == "valid_red"]
+    valid = [key for key in qualified if green.get(key) == "passed"]
+    harness = [key for key, result in first_red.items() if result == "harness_error"]
 
     return {
         "workflow_id": workflow_id,

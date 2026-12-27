@@ -113,9 +113,14 @@ def _switch(mgr, conn, item: _Queued, target_key: str):
     r = mgr._role("dev")
     if r.context_key:
         mgr._slot_persist(r, status="idle", conn=conn)
-    mgr._switch_context_inner(conn, r, item, target_key)
-    mgr._slot_persist(r, status="idle", conn=conn)
-    r.busy = False
+    with r.lock:
+        assert mgr._switch_context_inner(conn, r, item, target_key)
+    # A real reader waits for this generation's async write before turn end.
+    mgr._wait_for_delivery(r, r.proc)
+    with r.lock:
+        assert r.pending_write is None
+        mgr._slot_persist(r, status="idle", conn=conn)
+        r.busy = False
     return r
 
 

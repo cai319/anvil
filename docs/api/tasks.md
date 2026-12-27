@@ -4023,6 +4023,22 @@ Success status: `200`, content type `application/json`, schema `TimelinePageOut`
       "payload": {}
     }
   ],
+  "replacements": [
+    {
+      "key": "string",
+      "ts": "string",
+      "kind": "string",
+      "role": "string",
+      "task_id": "task-1",
+      "run_id": "run-1",
+      "seq": 1,
+      "workflow_id": "workflow-1",
+      "step_id": "step-1",
+      "cycle_key": "string",
+      "execution_no": 1,
+      "payload": {}
+    }
+  ],
   "next_cursor": "string",
   "has_more": true
 }

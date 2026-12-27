@@ -428,3 +428,30 @@ def test_pilot_audit_feeds_false_pass_inputs(tmp_path):
     finally:
         conn.close()
         shutil.rmtree(workspace, ignore_errors=True)
+
+
+def test_green_does_not_credit_another_slices_check_with_the_same_name(tmp_path):
+    conn = connect(str(tmp_path / "per-slice.db"))
+    try:
+        now = now_iso()
+        conn.execute("INSERT INTO tasks(id,title,status,created_at,updated_at) "
+                     "VALUES ('t','t','todo',?,?)", (now, now))
+        conn.execute("INSERT INTO workflows(id,task_id,definition_json,status,created_at,updated_at) "
+                     "VALUES ('w','t','{}','running',?,?)", (now, now))
+        def record(sid, source, classification):
+            conn.execute(
+                "INSERT INTO check_ledger(record_type,workflow_id,scope_step_id,check_id,"
+                "source,classification,created_at) VALUES ('run','w',?,'check',?,?,?)",
+                (sid, source, classification, now))
+        record("a.scope", "red", "valid_red")
+        record("b.scope", "green", "passed")
+        assert check_ledger.report(conn, "w")["valid_red"]["count"] == 0
+        record("b.scope", "red", "valid_red")
+        record("a.scope", "green", "passed")
+        report = check_ledger.report(conn, "w")
+        assert report["n_qualified"] == 2
+        assert report["valid_red"]["count"] == 1
+        record("b.scope", "green", "passed")
+        assert check_ledger.report(conn, "w")["valid_red"]["count"] == 2
+    finally:
+        conn.close()

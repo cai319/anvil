@@ -1,7 +1,4 @@
-import {
-  useCallback, useEffect, useMemo, useRef, useState,
-  type Dispatch, type SetStateAction,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   type BoardDraft, type ClarificationState, type Role, type RunSummary,
@@ -42,7 +39,8 @@ export function useTaskDetailChatTab({ id, task, roles }: TaskChatTabInput) {
   const forwardCursor = useRef<string | null>(null);
   const timelineIdRef = useRef(id);
   timelineIdRef.current = id;
-  const timelineLoadingRef = useRef(false);
+  // Only retain edits that race this particular history request.
+  const earlierEdits = useRef<Map<string, TimelineEvent> | null>(null);
   const timelineScopeRef = useRef(createRequestScope());
   const earlierScopeRef = useRef(createRequestScope());
 
@@ -52,9 +50,8 @@ export function useTaskDetailChatTab({ id, task, roles }: TaskChatTabInput) {
     setTimelinePaging({
       nextCursor: next.nextCursor,
       hasMore: next.hasMore,
-      loadingEarlier: false,
+      loadingEarlier: !!earlierEdits.current,
     });
-    setTimelineError(null);
     setTimelineLoading(false);
   }, []);
 
@@ -79,37 +76,6 @@ export function useTaskDetailChatTab({ id, task, roles }: TaskChatTabInput) {
   const { run: runDecisions, reset: resetDecisions } = decisionsLoader;
   const { run: runDrafts, reset: resetDraftsLoader } = draftsLoader;
 
-  const setClarification = useCallback<Dispatch<SetStateAction<ClarificationState | null>>>(
-    (value) => {
-      clarificationLoader.setData((prev) => (
-        typeof value === "function"
-          ? (value as (current: ClarificationState | null) => ClarificationState | null)(prev)
-          : value
-      ));
-    },
-    [clarificationLoader.setData],
-  );
-  const setDrafts = useCallback<Dispatch<SetStateAction<BoardDraft[]>>>(
-    (value) => {
-      draftsLoader.setData((prev) => (
-        typeof value === "function"
-          ? (value as (current: BoardDraft[]) => BoardDraft[])(prev)
-          : value
-      ));
-    },
-    [draftsLoader.setData],
-  );
-  const setDecisions = useCallback<Dispatch<SetStateAction<TaskDecision[]>>>(
-    (value) => {
-      decisionsLoader.setData((prev) => (
-        typeof value === "function"
-          ? (value as (current: TaskDecision[]) => TaskDecision[])(prev)
-          : value
-      ));
-    },
-    [decisionsLoader.setData],
-  );
-
   const refreshTimeline = useCallback(async (signal?: AbortSignal) => {
     const request = timelineScopeRef.current.begin(signal);
     const targetId = id;
@@ -123,12 +89,18 @@ export function useTaskDetailChatTab({ id, task, roles }: TaskChatTabInput) {
           limit: TIMELINE_PAGE_SIZE, ...(after ? { after_id: after } : {}), signal: request.signal,
         });
         if (!request.isCurrent() || timelineIdRef.current !== targetId) return;
+        setTimelineError(null);
         if (!after) {
           applyTimelineState(applyLatestTimelinePage(timelineStateRef.current, page));
           return;
         }
         if (page.has_more && (!page.next_cursor || page.next_cursor === after)) {
           throw new Error("时间线增量游标未前进");
+        }
+        if (earlierEdits.current) {
+          for (const row of page.replacements ?? []) {
+            if (row.task_id === targetId) earlierEdits.current.set(row.key, row);
+          }
         }
         applyTimelineState(applyTimelineDeltaPage(timelineStateRef.current, page));
         forwardCursor.current = after = page.has_more ? page.next_cursor : null;
@@ -158,8 +130,9 @@ export function useTaskDetailChatTab({ id, task, roles }: TaskChatTabInput) {
   const loadEarlierTimeline = useCallback(async () => {
     const targetId = id;
     const current = timelineStateRef.current;
-    if (!current.hasMore || !current.nextCursor || timelineLoadingRef.current) return;
-    timelineLoadingRef.current = true;
+    if (!current.hasMore || !current.nextCursor || earlierEdits.current) return;
+    const edits = new Map<string, TimelineEvent>();
+    earlierEdits.current = edits;
     setTimelineEarlierError(null);
     setTimelinePaging((prev) => ({ ...prev, loadingEarlier: true }));
     const request = earlierScopeRef.current.begin();
@@ -170,15 +143,15 @@ export function useTaskDetailChatTab({ id, task, roles }: TaskChatTabInput) {
       });
       if (!request.isCurrent() || timelineIdRef.current !== targetId) return;
       applyTimelineState(
-        applyEarlierTimelinePage(timelineStateRef.current, earlier));
+        applyEarlierTimelinePage(timelineStateRef.current, earlier, edits.values()));
     } catch (error) {
       if (!request.isCurrent() || isAbortError(error)) return;
       if (timelineIdRef.current === targetId) {
         setTimelineEarlierError(String(error));
       }
     } finally {
-      timelineLoadingRef.current = false;
-      if (timelineIdRef.current === targetId) {
+      if (earlierEdits.current === edits) {
+        earlierEdits.current = null;
         setTimelinePaging((prev) => ({ ...prev, loadingEarlier: false }));
       }
     }
@@ -200,7 +173,8 @@ export function useTaskDetailChatTab({ id, task, roles }: TaskChatTabInput) {
   useEffect(() => {
     timelineScopeRef.current.cancel();
     earlierScopeRef.current.cancel();
-    timelineLoadingRef.current = false;
+    earlierEdits.current?.clear();
+    earlierEdits.current = null;
     forwardCursor.current = null;
     setTimelineEarlierError(null);
     setTimelineError(null);
@@ -216,6 +190,8 @@ export function useTaskDetailChatTab({ id, task, roles }: TaskChatTabInput) {
   useEffect(() => () => {
     timelineScopeRef.current.cancel();
     earlierScopeRef.current.cancel();
+    earlierEdits.current?.clear();
+    earlierEdits.current = null;
   }, []);
 
   return {
@@ -229,13 +205,13 @@ export function useTaskDetailChatTab({ id, task, roles }: TaskChatTabInput) {
     timelineEarlierError,
     loadEarlierTimeline,
     clarification,
-    setClarification,
+    setClarification: clarificationLoader.setData,
     clarificationError: clarificationLoader.state.error,
     drafts,
-    setDrafts,
+    setDrafts: draftsLoader.setData,
     draftsError: draftsLoader.state.error,
     decisions,
-    setDecisions,
+    setDecisions: decisionsLoader.setData,
     decisionsError: decisionsLoader.state.error,
     runs,
     runsError: runsLoader.state.error,

@@ -1057,9 +1057,6 @@ def scan_failed_slices(conn: sqlite3.Connection, *, now: str | None = None,
         "  JOIN tasks t ON t.id=w.task_id "
         " WHERE s.status='failed' AND w.status='running' "
         "   AND t.status NOT IN ('done','closed') AND t.archived_at IS NULL "
-        "   AND NOT EXISTS (SELECT 1 FROM workflow_steps ws "
-        "                   WHERE ws.workflow_id=s.workflow_id "
-        "                     AND ws.step_id=s.slice_id) "
         "UNION ALL "
         "SELECT s.workflow_id, s.step_id, w.task_id, w.execution_no, "
         "       COALESCE(s.ended_at, s.updated_at, '') AS sort_ts "
@@ -1067,6 +1064,8 @@ def scan_failed_slices(conn: sqlite3.Connection, *, now: str | None = None,
         "  JOIN tasks t ON t.id=w.task_id "
         " WHERE s.status='failed' AND w.status='running' "
         "   AND t.status NOT IN ('done','closed') AND t.archived_at IS NULL "
+        "   AND NOT EXISTS (SELECT 1 FROM workflow_slices c "
+        "                   WHERE c.workflow_id=s.workflow_id AND c.slice_id=s.step_id) "
         ") SELECT * FROM failures WHERE (sort_ts, workflow_id, step_id) > (?, ?, ?) "
         "ORDER BY sort_ts, workflow_id, step_id LIMIT ?",
         (*(after or ("", "", "")), limit + 1)).fetchall()

@@ -246,13 +246,17 @@ def _resolve_brief_ref(ref, items: list[tuple[int, str]]) -> str | None:
     if not value:
         return None
     if value.isdigit():
-        index = int(value)
-        if index < 1 or index > len(items):
-            raise ConflictError(
-                f"brief_refs index {index} is out of range: the confirmed brief "
-                f"has {len(items)} acceptance item(s); fix the index instead of "
-                "leaving a broken reference")
-        return items[index - 1][1]
+        # Empty historical entries are filtered, but later criteria retain
+        # their original numbers. Do not index into the compacted list.
+        try:
+            number = int(value)
+        except ValueError:
+            raise ConflictError("brief_refs index is not a valid decimal number") from None
+        for position, text in items:
+            if position == number:
+                return text
+        raise ConflictError(
+            f"brief_refs index {number} is out of range or empty in the confirmed brief")
     normalized = _norm_text(value)
     for _, text in items:
         if _norm_text(text) == normalized:
@@ -274,7 +278,7 @@ def _expand_node_brief_refs(node: dict, items: list[tuple[int, str]], *,
             sid = node.get("logical_step_id") or node.get("step_id") or node.get("id")
             raise ConflictError(
                 f"{sid or 'step'} brief_refs 引用 {ref!r} 不在已确认简报中，"
-                f"请使用验收原文或 1–{len(items)} 内的序号")
+                "请使用验收原文或对应的有效序号")
     if resolved:
         node["acceptance"] = _merge_unique(node.get("acceptance"), resolved)
 

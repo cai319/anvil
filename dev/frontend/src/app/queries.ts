@@ -70,13 +70,13 @@ function readOptions(opts: QueryReadOptions | undefined, fallback: number) {
 
 export const queries = {
   roles: (opts?: { includeDeleted?: boolean; signal?: AbortSignal }): Promise<Role[]> =>
-    queryFetch(queryKeys.roles(opts), () => api.listRoles(opts), {
+    queryFetch(queryKeys.roles(opts), (signal) => api.listRoles({ ...opts, signal }), {
       signal: opts?.signal,
       maxAgeMs: GLOBAL_LIST_MAX_AGE_MS,
     }),
 
   roleRuntimes: (opts?: { signal?: AbortSignal }): Promise<RoleRuntimeStatus[]> =>
-    queryFetch(queryKeys.roleRuntimes(), () => api.listRoleRuntimes(opts), {
+    queryFetch(queryKeys.roleRuntimes(), (signal) => api.listRoleRuntimes({ signal }), {
       signal: opts?.signal,
       maxAgeMs: ROLE_RUNTIME_MAX_AGE_MS,
     }),
@@ -106,12 +106,12 @@ export const queries = {
         cursor: params.cursor,
         after_id: params.after_id,
       }),
-      () => api.getTaskTimeline(taskId, params),
+      (signal) => api.getTaskTimeline(taskId, { ...params, signal }),
       { maxAgeMs: TASK_RESOURCE_MAX_AGE_MS, signal: params.signal },
     ),
 
   taskRuns: (taskId: string, opts?: { signal?: AbortSignal }): Promise<RunSummary[]> =>
-    queryFetch(queryKeys.taskRuns(taskId), () => api.listTaskRuns(taskId, opts), {
+    queryFetch(queryKeys.taskRuns(taskId), (signal) => api.listTaskRuns(taskId, { signal }), {
       maxAgeMs: TASK_RESOURCE_MAX_AGE_MS, signal: opts?.signal,
     }),
 
@@ -120,7 +120,7 @@ export const queries = {
   ): Promise<WorkflowSummary> =>
     queryFetch(
       queryKeys.taskWorkflowSummary(taskId),
-      () => api.getTaskWorkflowSummary(taskId, opts),
+      (signal) => api.getTaskWorkflowSummary(taskId, { signal }),
       { maxAgeMs: TASK_RESOURCE_MAX_AGE_MS, signal: opts?.signal },
     ),
 
@@ -129,7 +129,7 @@ export const queries = {
   ): Promise<{ task_id: string; roles: TaskRoleState[] }> =>
     queryFetch(
       queryKeys.taskRoleStates(taskId),
-      () => api.getTaskRoleStates(taskId, opts),
+      (signal) => api.getTaskRoleStates(taskId, { signal }),
       { maxAgeMs: TASK_RESOURCE_MAX_AGE_MS, signal: opts?.signal },
     ),
 
@@ -141,7 +141,7 @@ export const queries = {
   inbox: (opts?: { signal?: AbortSignal }): Promise<{
     count: number; notice_count: number; items: InboxItem[];
   }> =>
-    queryFetch(queryKeys.inbox(), () => api.getInbox(opts), {
+    queryFetch(queryKeys.inbox(), (signal) => api.getInbox({ signal }), {
       signal: opts?.signal,
       maxAgeMs: INBOX_MAX_AGE_MS,
     }),
@@ -161,7 +161,7 @@ export const queries = {
   ): Promise<Workflow> =>
     queryFetch(
       queryKeys.taskWorkflowDetail(taskId),
-      () => api.getTaskWorkflow(taskId, { signal: opts?.signal }),
+      (signal) => api.getTaskWorkflow(taskId, { signal }),
       readOptions(opts, WORKFLOW_RESOURCE_MAX_AGE_MS),
     ),
 
@@ -170,7 +170,7 @@ export const queries = {
   ): Promise<WorkflowHistoryItem[]> =>
     queryFetch(
       queryKeys.taskWorkflowHistory(taskId),
-      () => api.listTaskWorkflows(taskId, { signal: opts?.signal }),
+      (signal) => api.listTaskWorkflows(taskId, { signal }),
       readOptions(opts, WORKFLOW_RESOURCE_MAX_AGE_MS),
     ),
 
@@ -179,7 +179,7 @@ export const queries = {
   ): Promise<TaskLeases> =>
     queryFetch(
       queryKeys.taskLeases(taskId),
-      () => api.listTaskLeases(taskId, { signal: opts?.signal }),
+      (signal) => api.listTaskLeases(taskId, { signal }),
       readOptions(opts, WORKFLOW_RESOURCE_MAX_AGE_MS),
     ),
 
@@ -188,7 +188,7 @@ export const queries = {
   ): Promise<Workflow> =>
     queryFetch(
       queryKeys.workflowDetail(taskId, wid),
-      () => api.getWorkflow(wid, { signal: opts?.signal }),
+      (signal) => api.getWorkflow(wid, { signal }),
       readOptions(opts, WORKFLOW_RESOURCE_MAX_AGE_MS),
     ),
 
@@ -197,7 +197,7 @@ export const queries = {
   ): Promise<WorkflowContract> =>
     queryFetch(
       queryKeys.workflowContract(taskId, wid),
-      () => api.getWorkflowContract(wid, { signal: opts?.signal }),
+      (signal) => api.getWorkflowContract(wid, { signal }),
       readOptions(opts, WORKFLOW_RESOURCE_MAX_AGE_MS),
     ),
 
@@ -206,7 +206,7 @@ export const queries = {
   ): Promise<WorkflowSlices> =>
     queryFetch(
       queryKeys.workflowSlices(taskId, wid),
-      () => api.getWorkflowSlices(wid, { signal: opts?.signal }),
+      (signal) => api.getWorkflowSlices(wid, { signal }),
       readOptions(opts, WORKFLOW_RESOURCE_MAX_AGE_MS),
     ),
 
@@ -215,7 +215,7 @@ export const queries = {
   ): Promise<WorkflowMetrics> =>
     queryFetch(
       queryKeys.workflowMetrics(taskId, wid),
-      () => api.getWorkflowMetrics(wid, { signal: opts?.signal }),
+      (signal) => api.getWorkflowMetrics(wid, { signal }),
       readOptions(opts, WORKFLOW_RESOURCE_MAX_AGE_MS),
     ),
 
@@ -225,7 +225,7 @@ export const queries = {
   ): Promise<WorkflowGraphResponse> =>
     queryFetch(
       queryKeys.workflowGraph(taskId, wid, mode),
-      () => api.getWorkflowGraph(wid, mode, { signal: opts?.signal }),
+      (signal) => api.getWorkflowGraph(wid, mode, { signal }),
       readOptions(opts, WORKFLOW_RESOURCE_MAX_AGE_MS),
     ),
 
@@ -234,7 +234,7 @@ export const queries = {
   ): Promise<ExecutionCyclesResponse> =>
     queryFetch(
       queryKeys.executionCycles(taskId, wid, params),
-      () => api.getExecutionCycles(wid, params, { signal: opts?.signal }),
+      (signal) => api.getExecutionCycles(wid, params, { signal }),
       readOptions(opts, WORKFLOW_RESOURCE_MAX_AGE_MS),
     ),
 
@@ -243,14 +243,14 @@ export const queries = {
   ): Promise<ExecutionSlicesResponse> =>
     queryFetch(
       queryKeys.executionSlices(taskId, wid, params),
-      () => api.getExecutionSlices(wid, params, { signal: opts?.signal }),
+      (signal) => api.getExecutionSlices(wid, params, { signal }),
       readOptions(opts, WORKFLOW_RESOURCE_MAX_AGE_MS),
     ),
 
   checkJobs: (taskId: string, opts?: QueryReadOptions): Promise<PocJob[]> =>
     queryFetch(
       queryKeys.checkJobs(taskId),
-      () => api.listCheckJobs({ task_id: taskId }, { signal: opts?.signal }),
+      (signal) => api.listCheckJobs({ task_id: taskId }, { signal }),
       readOptions(opts, 0),
     ),
 
@@ -259,8 +259,8 @@ export const queries = {
   ): Promise<PocJob[]> =>
     queryFetch(
       queryKeys.pocJobs(taskId, findingId),
-      () => api.listPocJobs(
-        { task_id: taskId, finding_id: findingId }, { signal: opts?.signal },
+      (signal) => api.listPocJobs(
+        { task_id: taskId, finding_id: findingId }, { signal },
       ),
       readOptions(opts, 0),
     ),
@@ -270,7 +270,7 @@ export const queries = {
   ): Promise<BackgroundJob> =>
     queryFetch(
       queryKeys.backgroundJob(jobId),
-      () => jobsApi.getJob(jobId, { signal: opts?.signal }),
+      (signal) => jobsApi.getJob(jobId, { signal }),
       readOptions(opts, 0),
     ),
 };

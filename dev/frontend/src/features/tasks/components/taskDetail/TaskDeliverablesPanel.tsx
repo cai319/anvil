@@ -260,7 +260,17 @@ export function TaskDeliverablesPanel({
     }
   };
 
-  const copyRef = (ref: string) => copyText(ref);
+  const renderRow = (item: DeliverableViewItem) => (
+    <DeliverableRow key={item.id} item={item}
+      busy={busyId === item.id}
+      stale={staleRefs.has(item.ref)}
+      entries={entriesById[item.id] ?? null}
+      entriesOpen={openEntriesId === item.id}
+      onOpen={openFile}
+      onCopy={copyText}
+      onBrowse={browse}
+      onArchive={archive} />
+  );
 
   // 统计只算核心交付件，过程文件单独一张卡。
   const counts: Record<string, number> = {};
@@ -349,17 +359,7 @@ export function TaskDeliverablesPanel({
                 </span>
               </header>
               <ul className="deliverable-list">
-                {group.items.map((item) => (
-                  <DeliverableRow key={item.id} item={item}
-                    busy={busyId === item.id}
-                    stale={staleRefs.has(item.ref)}
-                    entries={entriesById[item.id] ?? null}
-                    entriesOpen={openEntriesId === item.id}
-                    onOpen={(target) => void openFile(target)}
-                    onCopy={copyRef}
-                    onBrowse={(target) => void browse(target)}
-                    onArchive={(target) => void archive(target)} />
-                ))}
+                {group.items.map(renderRow)}
               </ul>
             </section>
           ))}
@@ -384,17 +384,7 @@ export function TaskDeliverablesPanel({
               </header>
               {processOpen && (
                 <ul id="deliverable-process-list" className="deliverable-list">
-                  {view.processGroup.items.map((item) => (
-                    <DeliverableRow key={item.id} item={item}
-                      busy={busyId === item.id}
-                      stale={staleRefs.has(item.ref)}
-                      entries={entriesById[item.id] ?? null}
-                      entriesOpen={openEntriesId === item.id}
-                      onOpen={(target) => void openFile(target)}
-                      onCopy={copyRef}
-                      onBrowse={(target) => void browse(target)}
-                      onArchive={(target) => void archive(target)} />
-                  ))}
+                  {view.processGroup.items.map(renderRow)}
                 </ul>
               )}
             </section>

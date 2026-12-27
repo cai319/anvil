@@ -16,7 +16,6 @@ from enum import Enum
 from typing import Any
 
 from .. import config
-from ..util import jloads
 from .workflow_common import STEP_DONE
 
 
@@ -202,17 +201,6 @@ def _sibling_steps_blocker(conn: sqlite3.Connection, workflow_id: str):
         workflow_id=workflow_id,
         steps=remaining,
     )
-
-
-def _has_confirmed_brief_acceptance(conn: sqlite3.Connection,
-                                    task_id: str) -> bool:
-    row = conn.execute(
-        "SELECT clarification_status, intent_brief_json FROM tasks WHERE id=?",
-        (task_id,)).fetchone()
-    if row is None or str(row["clarification_status"] or "") != "confirmed":
-        return False
-    brief = jloads(row["intent_brief_json"] or "", {})
-    return isinstance(brief, dict) and bool(brief.get("acceptance"))
 
 
 def _rework_verification_blocker(conn: sqlite3.Connection, task_id: str,

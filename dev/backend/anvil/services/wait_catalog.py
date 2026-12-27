@@ -43,12 +43,12 @@ suspended wait without underlying evidence leaves ``waiting_since`` null.
 from __future__ import annotations
 
 import sqlite3
+from functools import partial
 from dataclasses import dataclass, field
 from typing import Callable
 
 from .. import config
 from ..util import jloads
-from . import canonical_steps
 
 # --- Signal ids (selector keys for callers that only care about a subset) ----
 SIGNAL_DECISION_PACKET = "decision_packet"   # S1 + S3
@@ -396,11 +396,6 @@ def _pending_packet_evidence(
     ]
 
 
-def _decision_packet_evidence(conn: sqlite3.Connection,
-                              workflow_ids: list[str]) -> list[SignalEvidence]:
-    return _pending_packet_evidence(conn, workflow_ids)
-
-
 def _gate_evidence(conn: sqlite3.Connection,
                    workflow_ids: list[str]) -> list[SignalEvidence]:
     rows = _submitted_gates(conn, workflow_ids, evidence_only=True)
@@ -527,76 +522,38 @@ def _findings_evidence(conn: sqlite3.Connection,
     ]
 
 
-def _rework_escalation_evidence(
-        conn: sqlite3.Connection,
-        workflow_ids: list[str],
-) -> list[SignalEvidence]:
-    """S9: a failed step escalated for a human rework decision."""
-    ids = [str(w) for w in workflow_ids]
-    if not ids:
-        return []
-    marks = _placeholders(ids)
-    rows = conn.execute(
-        "SELECT s.workflow_id, s.slice_id AS step_id, "
-        "       COALESCE(s.ended_at, s.updated_at) AS since "
-        "FROM workflow_slices s JOIN workflows w ON w.id=s.workflow_id "
-        "WHERE s.status='failed' AND s.failure_reason='rework_escalated' "
-        "AND w.status='running' "
-        f"AND s.workflow_id IN ({marks}) "
-        "UNION ALL "
-        "SELECT s.workflow_id, s.step_id, "
-        "       COALESCE(s.ended_at, s.updated_at) AS since "
-        "FROM workflow_steps s JOIN workflows w ON w.id=s.workflow_id "
-        "WHERE s.status='failed' AND s.failure_reason='rework_escalated' "
-        "AND w.status='running' "
-        f"AND s.workflow_id IN ({marks}) "
-        "AND NOT EXISTS (SELECT 1 FROM workflow_slices ws "
-        "  WHERE ws.workflow_id=s.workflow_id AND ws.slice_id=s.step_id)",
-        (*ids, *ids)).fetchall()
+def _rework_rows(conn: sqlite3.Connection, *, workflow_ids=None, task_ids=None):
+    """Read only escalated executable units. A newer Slice shadows a stale Step."""
+    scope = "WITH active AS (SELECT id, task_id FROM workflows WHERE status='running'"
+    params = []
+    for column, ids in (("id", workflow_ids), ("task_id", task_ids)):
+        if ids is not None:
+            if not ids:
+                return []
+            scope += f" AND {column} IN ({_placeholders(ids)})"
+            params.extend(sorted(ids))
+    parts = []
+    for table, key in (("workflow_slices", "slice_id"), ("workflow_steps", "step_id")):
+        # Drive the lookup from active workflows, not all historical steps.
+        query = (f"SELECT s.workflow_id, s.{key} AS step_id, w.task_id, s.title, "
+                 f"s.role_slug, s.ended_at, s.updated_at FROM active w CROSS JOIN {table} s "
+                 f"WHERE s.workflow_id=w.id AND s.{key}<>'' AND s.status='failed' "
+                 "AND s.failure_reason='rework_escalated' AND s.slice_kind IS NOT 'loop_header'")
+        if table == "workflow_steps":
+            query += (" AND NOT EXISTS (SELECT 1 FROM workflow_slices ws "
+                      "WHERE ws.workflow_id=s.workflow_id AND ws.slice_id=s.step_id "
+                      "AND ws.slice_kind IS NOT 'loop_header')")
+        parts.append(query)
+    return conn.execute(scope + ") " + " UNION ALL ".join(parts) + " ORDER BY 1, 2", params)
+
+
+def _rework_escalation_evidence(conn: sqlite3.Connection,
+                                workflow_ids: list[str]) -> list[SignalEvidence]:
     return [
-        SignalEvidence(
-            str(row["workflow_id"]),
-            str(row["step_id"]) if row["step_id"] else None,
-            row["since"])
-        for row in rows
+        SignalEvidence(str(row["workflow_id"]), str(row["step_id"]),
+                       row["ended_at"] or row["updated_at"])
+        for row in _rework_rows(conn, workflow_ids=workflow_ids)
     ]
-
-
-# Detectors fold the same evidence probes to the matching ids.
-def _detect_decision_packet(conn: sqlite3.Connection,
-                            workflow_ids: list[str]) -> set[str]:
-    return _ids_from_evidence(_decision_packet_evidence(conn, workflow_ids))
-
-
-def _detect_gate(conn: sqlite3.Connection,
-                 workflow_ids: list[str]) -> set[str]:
-    return _ids_from_evidence(_gate_evidence(conn, workflow_ids))
-
-
-def _detect_suspended(conn: sqlite3.Connection,
-                      workflow_ids: list[str]) -> set[str]:
-    return _ids_from_evidence(_suspended_evidence(conn, workflow_ids))
-
-
-def _detect_slice_decision(conn: sqlite3.Connection,
-                           workflow_ids: list[str]) -> set[str]:
-    return _ids_from_evidence(_slice_decision_evidence(conn, workflow_ids))
-
-
-def _detect_legacy_mention(conn: sqlite3.Connection,
-                           workflow_ids: list[str]) -> set[str]:
-    return _ids_from_evidence(_legacy_mention_evidence(conn, workflow_ids))
-
-
-def _detect_findings(conn: sqlite3.Connection,
-                     task_ids: list[str]) -> set[str]:
-    return _ids_from_evidence(_findings_evidence(conn, task_ids))
-
-
-def _detect_rework_escalation(conn: sqlite3.Connection,
-                              workflow_ids: list[str]) -> set[str]:
-    return _ids_from_evidence(_rework_escalation_evidence(
-        conn, workflow_ids))
 
 
 # ---------------------------------------------------------------------------
@@ -616,25 +573,27 @@ class SignalDef:
         [sqlite3.Connection, list[str]], list[SignalEvidence]] | None = None
 
 
+def _detect(probe, conn: sqlite3.Connection, ids: list[str]) -> set[str]:
+    return _ids_from_evidence(probe(conn, ids))
+
+
+def _signal(name, reason, precedence, scope, reconcile, probe) -> SignalDef:
+    return SignalDef(name, reason, precedence, scope, reconcile,
+                     partial(_detect, probe), probe)
+
+
 SIGNALS: tuple[SignalDef, ...] = (
-    SignalDef(SIGNAL_DECISION_PACKET, REASON_DECISION, 0, "workflow", True,
-              _detect_decision_packet, _decision_packet_evidence),
-    SignalDef(SIGNAL_GATE, REASON_GATE, 1, "workflow", True, _detect_gate,
-              _gate_evidence),
-    SignalDef(SIGNAL_SUSPENDED, REASON_MENTION, 2, "workflow", True,
-              _detect_suspended, _suspended_evidence),
-    SignalDef(SIGNAL_SLICE_DECISION, REASON_SLICE_DECISION, 3, "workflow",
-              True, _detect_slice_decision, _slice_decision_evidence),
-    SignalDef(SIGNAL_LEGACY_MENTION, REASON_MENTION, 4, "workflow", True,
-              _detect_legacy_mention, _legacy_mention_evidence),
-    # S7 is board/task-level: a completed board waits on a human even after
-    # the workflow finished, and it never applies to a running workflow.
-    SignalDef(SIGNAL_FINDINGS, REASON_FINDINGS, 5, "task", False,
-              _detect_findings, _findings_evidence),
-    # S9: a rework-exhausted failed step is a human decision gate, not an
-    # execution failure that should keep the lobby badge red.
-    SignalDef(SIGNAL_REWORK_ESCALATION, REASON_DECISION, 6, "workflow", True,
-              _detect_rework_escalation, _rework_escalation_evidence),
+    _signal(SIGNAL_DECISION_PACKET, REASON_DECISION, 0, "workflow", True,
+            _pending_packet_evidence),
+    _signal(SIGNAL_GATE, REASON_GATE, 1, "workflow", True, _gate_evidence),
+    _signal(SIGNAL_SUSPENDED, REASON_MENTION, 2, "workflow", True, _suspended_evidence),
+    _signal(SIGNAL_SLICE_DECISION, REASON_SLICE_DECISION, 3, "workflow", True,
+            _slice_decision_evidence),
+    _signal(SIGNAL_LEGACY_MENTION, REASON_MENTION, 4, "workflow", True,
+            _legacy_mention_evidence),
+    _signal(SIGNAL_FINDINGS, REASON_FINDINGS, 5, "task", False, _findings_evidence),
+    _signal(SIGNAL_REWORK_ESCALATION, REASON_DECISION, 6, "workflow", True,
+            _rework_escalation_evidence),
 )
 
 ALL_SIGNALS = frozenset(s.id for s in SIGNALS)
@@ -924,35 +883,34 @@ def _known_step_ids(conn: sqlite3.Connection, workflow_id: str) -> set[str]:
     return ids
 
 
+def _evidence_by_workflow(conn: sqlite3.Connection, tasks: dict[str, str | None]):
+    """Share probes within one bounded read, preserving signal and row order."""
+    by_task: dict[str, list[str]] = {}
+    result: dict[str, list[_WaitEvidence]] = {}
+    for wid, tid in tasks.items():
+        result[wid] = []
+        if tid:
+            by_task.setdefault(tid, []).append(wid)
+    for sig in SIGNALS:
+        ids = list(tasks if sig.scope == "workflow" else by_task)
+        if sig.evidence is None or not ids:
+            continue
+        for hit in sig.evidence(conn, ids):
+            owners = ([hit.item_id] if sig.scope == "workflow"
+                      else by_task.get(hit.item_id, []))
+            for wid in owners:
+                if wid in result:
+                    result[wid].append(_WaitEvidence(sig.id, hit.step_id, hit.since))
+    return result
+
+
 def _collect_wait_evidence(conn: sqlite3.Connection, workflow_id: str,
                            task_id: str | None
                            ) -> tuple[list[_WaitEvidence], set[str]]:
-    """Gather per-step wait evidence from the canonical signal catalogue.
+    wid = str(workflow_id)
+    items = _evidence_by_workflow(conn, {wid: str(task_id) if task_id else None})[wid]
+    return items, {item.step_id for item in items if item.step_id}
 
-    Each entry in :data:`SIGNALS` owns both its detector and its evidence probe,
-    so this collection cannot introduce a second predicate.  Workflow-scoped
-    probes take the workflow id; the task-scoped findings probe takes the task
-    id.
-    """
-    evidence: list[_WaitEvidence] = []
-    step_ids: set[str] = set()
-    for sig in SIGNALS:
-        if sig.evidence is None:
-            continue
-        if sig.scope == "workflow":
-            ids = [str(workflow_id)]
-        else:
-            ids = [str(task_id)] if task_id else []
-        if not ids:
-            continue
-        hits = sig.evidence(conn, ids)
-        for hit in hits:
-            if hit.item_id != ids[0]:
-                continue
-            if hit.step_id:
-                step_ids.add(hit.step_id)
-            evidence.append(_WaitEvidence(sig.id, hit.step_id, hit.since))
-    return evidence, step_ids
 
 def _fact_from_evidence(items: list[_WaitEvidence]) -> WaitFact:
     if not items:
@@ -1013,16 +971,22 @@ def workflow_wait_facts(conn: sqlite3.Connection, workflow_id: str, *,
         return NOT_WAITING_FACT, {}
 
     wid = str(workflow_id)
-    matched = evaluate_workflow_signals(conn, [wid]).get(wid)
-    evidence, _ = _collect_wait_evidence(conn, wid, tid)
-    steps = _waiting_steps(evidence)
-    if matched is not None:
-        signal = matched.id
-    elif any(item.signal == SIGNAL_FINDINGS for item in evidence):
-        signal = SIGNAL_FINDINGS
-    else:
-        return NOT_WAITING_FACT, steps
-    return WaitFact(True, signal, _signal_since(evidence, signal)), steps
+    return active_workflow_wait_facts(conn, {wid: tid})[wid]
+
+
+def active_workflow_wait_facts(conn: sqlite3.Connection, tasks: dict[str, str]):
+    """For preselected active tasks. Workflow signals always outrank findings."""
+    result = {}
+    wids = list(tasks)
+    # Gates bind twice per workflow, findings also bind three statuses.
+    limit = conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER)
+    size = max(1, min(400, limit // 2, limit - 3))
+    for start in range(0, len(wids), size):
+        batch = {wid: tasks[wid] for wid in wids[start:start + size]}
+        for wid, items in _evidence_by_workflow(conn, batch).items():
+            local = [item for item in items if item.signal != SIGNAL_FINDINGS]
+            result[wid] = _fact_from_evidence(local or items), _waiting_steps(items)
+    return result
 
 
 def workflow_wait_fact(conn: sqlite3.Connection, workflow_id: str, *,
@@ -1769,54 +1733,34 @@ def _rework_escalation_entries(conn: sqlite3.Connection, *, task_ids=None,
              if workflow_ids is not None else None)
     out: list[WaitEntry] = []
 
-    sql = (
-        "SELECT w.id, w.task_id FROM workflows w "
-        "WHERE w.status='running'")
-    params: list = []
-    if tasks is not None:
-        if not tasks:
-            return out
-        sql += f" AND w.task_id IN ({_placeholders(sorted(tasks))})"
-        params.extend(sorted(tasks))
-    if flows is not None:
-        if not flows:
-            return out
-        sql += f" AND w.id IN ({_placeholders(sorted(flows))})"
-        params.extend(sorted(flows))
-    sql += " ORDER BY w.id"
-    for wf in conn.execute(sql, params).fetchall():
-        wid = str(wf["id"])
-        for row in sorted(canonical_steps.load_step_rows(conn, wid),
-                          key=lambda item: str(item.get("step_id") or "")):
-            if str(row.get("status") or "") != "failed":
-                continue
-            if str(row.get("failure_reason") or "") != "rework_escalated":
-                continue
-            sid = str(row.get("step_id") or "")
-            object_id = f"{wid}:{sid}"
-            existing = human_todos.get(
-                conn, ("workflow_step", object_id, "rework_escalation"))
-            context = (dict(existing.context)
-                       if existing is not None
-                       and isinstance(existing.context, dict)
-                       else {"workflow_id": wid, "step_id": sid,
-                             "role_slug": row.get("role_slug"),
-                             "detail": "返工次数达到阈值，升级人工决策"})
-            out.append(_entry(
-                source="rework_escalation", signal=SIGNAL_REWORK_ESCALATION,
-                reason=REASON_DECISION,
-                object_type="workflow_step", object_id=object_id,
-                action="rework_escalation", kind="l1_gate",
-                title=(existing.title if existing is not None
-                       else f"返工升级：{row.get('title') or sid}"),
-                task_id=wf["task_id"], workflow_id=wid, step_id=sid,
-                since=row.get("ended_at") or row.get("updated_at"),
-                context=context,
-                expected_action=(existing.expected_action
-                                 if existing is not None
-                                 else "选择继续返工、调整范围或终止"),
-                sweep=True, derived_awaiting=True, precedence=7,
-            ))
+    for raw in _rework_rows(conn, workflow_ids=flows, task_ids=tasks):
+        row = dict(raw)
+        wid = str(row["workflow_id"])
+        sid = str(row.get("step_id") or "")
+        object_id = f"{wid}:{sid}"
+        existing = human_todos.get(
+            conn, ("workflow_step", object_id, "rework_escalation"))
+        context = (dict(existing.context)
+                   if existing is not None
+                   and isinstance(existing.context, dict)
+                   else {"workflow_id": wid, "step_id": sid,
+                         "role_slug": row.get("role_slug"),
+                         "detail": "返工次数达到阈值，升级人工决策"})
+        out.append(_entry(
+            source="rework_escalation", signal=SIGNAL_REWORK_ESCALATION,
+            reason=REASON_DECISION,
+            object_type="workflow_step", object_id=object_id,
+            action="rework_escalation", kind="l1_gate",
+            title=(existing.title if existing is not None
+                   else f"返工升级：{row.get('title') or sid}"),
+            task_id=row["task_id"], workflow_id=wid, step_id=sid,
+            since=row.get("ended_at") or row.get("updated_at"),
+            context=context,
+            expected_action=(existing.expected_action
+                             if existing is not None
+                             else "选择继续返工、调整范围或终止"),
+            sweep=True, derived_awaiting=True, precedence=7,
+        ))
 
     sql = (
         "SELECT id, title, review_escalated_at FROM tasks "

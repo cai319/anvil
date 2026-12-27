@@ -80,6 +80,21 @@ describe("Inbox controller", () => {
     vi.restoreAllMocks();
   });
 
+  it("keeps a role-blocked draft disabled and shows every unresolved role in the detail", async () => {
+    mockInbox([inboxItem({
+      id: "draft:D1", kind: "draft", meta: { draft_kind: "tasks", role_suggestion_blockers: [{
+        draft_id: "D2", status: "approved", apply_mode: "authorize", requested_assignees: ["pm", "qa"],
+        reason: "authorization_not_consumed", missing_roles: ["pm"], unbound_roles: ["qa"], created_at: "",
+      }] },
+    })]);
+    render(<Inbox />);
+    const button = await screen.findByRole("button", { name: "先处理角色建议" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(button.title).toBe("角色授权已批准，等待 planner 创建/绑定（未创建：pm；未绑定：qa）");
+    fireEvent.click(screen.getByRole("button", { name: "展开" }));
+    expect(screen.getByText(button.title)).toBeTruthy();
+  });
+
   it("summarizes workflow decisions and sends approval to the exact editable proposal", async () => {
     mockInbox([inboxItem({
       id: "draft:D-1", kind: "draft", title: "工作流草案 — 提交报告",

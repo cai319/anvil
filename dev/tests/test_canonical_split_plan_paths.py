@@ -301,3 +301,51 @@ def test_closeout_recovery_ownership_uses_split_plan_slice_role(tmp_path):
         assert outcome.recovery.step_ids == (impl["slice_id"],)
     finally:
         conn.close()
+
+
+def test_split_plan_delivery_follows_slice_binding_and_human_decision(tmp_path):
+    from anvil.services.daemon import DaemonManager
+
+    conn, wid, rows = _published(tmp_path)
+    sid = rows[0]["slice_id"]
+    mgr = DaemonManager(str(tmp_path / "canonical-split.db"), enabled=False)
+    try:
+        conn.execute(
+            "INSERT INTO runs (id,role_slug,task_id,status,workflow_id,step_id,started_at) "
+            "VALUES ('R1','developer','T1','projecting',?,?,?)", (wid, sid, now_iso()))
+        conn.execute("UPDATE workflow_slices SET status='running',run_id='R1' "
+                     "WHERE workflow_id=? AND slice_id=?", (wid, sid))
+        assert mgr._run_dispatchable(conn, "R1")
+        conn.execute("INSERT INTO decision_requests "
+                     "(id,task_id,workflow_id,slice_id,run_id,created_at) "
+                     "VALUES ('D1','T1',?,?,'R1',?)", (wid, sid, now_iso()))
+        assert not mgr._run_dispatchable(conn, "R1")
+        conn.execute("UPDATE decision_requests SET state='answered' WHERE id='D1'")
+        assert mgr._run_dispatchable(conn, "R1")
+        conn.execute("UPDATE workflow_slices SET run_id=NULL WHERE workflow_id=? "
+                     "AND slice_id=?", (wid, sid))
+        assert not mgr._run_dispatchable(conn, "R1")
+    finally:
+        mgr.shutdown()
+        conn.close()
+
+
+def test_split_plan_mention_finds_live_owner_in_the_requested_cycle(tmp_path):
+    from anvil.services import runs
+
+    conn, wid, rows = _published(tmp_path)
+    sid = rows[0]["slice_id"]
+    try:
+        conn.execute(
+            "INSERT INTO runs (id,role_slug,task_id,status,workflow_id,step_id,cycle_key) "
+            "VALUES ('R1','developer','T1','suspended',?,?,'C1')", (wid, sid))
+        conn.execute("UPDATE workflow_slices SET status='running',run_id='R1' "
+                     "WHERE workflow_id=? AND slice_id=?", (wid, sid))
+        assert runs.find_running_step_run(conn, "T1", "developer", cycle_key="C2") is None
+        owner = runs.find_running_step_run(conn, "T1", "developer", cycle_key="C1")
+        assert owner and owner["id"] == "R1"
+        conn.execute("UPDATE workflow_slices SET run_id='R2' WHERE workflow_id=? "
+                     "AND slice_id=?", (wid, sid))
+        assert runs.find_running_step_run(conn, "T1", "developer", cycle_key="C1") is None
+    finally:
+        conn.close()

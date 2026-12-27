@@ -6,7 +6,7 @@ import { queries } from "../../../app/queries";
 import { ApiError } from "../../../shared/api/errors";
 import { resetQueryCache } from "../../../shared/data/queryCache";
 import type {
-  ClarificationState, FindingSummary, TaskDeliverables, TaskLeases, Workflow,
+  ClarificationState, FindingSummary, TaskDeliverables, TaskLeases, TimelineEvent, TimelinePage, Workflow,
   WorkflowGraphResponse, WorkflowHistoryItem, WorkflowSlices,
 } from "../../../app/api";
 import { useTaskDetailChatTab } from "./useTaskDetailChatTab";
@@ -142,6 +142,70 @@ describe("useTaskDetailData controller", () => {
     const events = result.current.timeline;
     await act(() => result.current.refreshChat());
     expect(result.current.timeline).toBe(events);
+  });
+
+  const mention = (n: number, body: string, task_id = "T1"): TimelineEvent => ({
+    key: "activity-" + n, ts: "t" + n, kind: "mention", role: "dev", task_id,
+    run_id: null, seq: null, workflow_id: null, step_id: null, cycle_key: null,
+    execution_no: null, payload: { body },
+  });
+  const page = (item: TimelineEvent, next_cursor: string | null, ...replacements: TimelineEvent[]) =>
+    ({ items: [item], next_cursor, has_more: !!next_cursor, replacements });
+
+  it("carries just the latest edit through an in-flight history page, retrying from the failed cursor", async () => {
+    const old = deferred<TimelinePage>();
+    const newest = mention(1, "second edit");
+    const timeline = vi.mocked(queries.taskTimeline)
+      .mockResolvedValueOnce(page(mention(2, "current"), "back"))
+      .mockResolvedValueOnce(page(mention(3, "delta"), "next", mention(1, "first edit")))
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(page(mention(4, "later"), null, newest));
+    const earlier = vi.spyOn(api, "getTaskTimeline").mockReturnValueOnce(old.promise);
+    const { result } = renderHook(() => useTaskDetailChatTab({ id: "T1", task: task(), roles: [] }));
+    await act(() => result.current.refreshChat());
+    let pending!: Promise<void>;
+    act(() => { pending = result.current.loadEarlierTimeline(); });
+    await act(() => result.current.refreshChat());
+    expect(result.current.timelineError).toContain("offline");
+    expect(result.current.timelineLoadingEarlier).toBe(true);
+    expect(result.current.timeline.map(e => e.key)).toEqual(["activity-2", "activity-3"]);
+    await act(() => result.current.refreshChat());
+    expect(result.current.timelineError).toBeNull();
+    expect(timeline.mock.calls.map(([, opts]) => opts?.after_id))
+      .toEqual([undefined, "activity-2", "next", "next"]);
+    await act(async () => {
+      old.resolve(page(mention(1, "stale"), "previous"));
+      await pending;
+    });
+    expect(result.current.timeline[0]).toBe(newest);
+    expect(result.current.timelinePaging).toEqual({ nextCursor: "previous", hasMore: true, loadingEarlier: false });
+    expect(earlier).toHaveBeenCalledOnce();
+  });
+
+  it("does not let a previous task's late history release the new request or leak its edits", async () => {
+    const a = deferred<TimelinePage>();
+    const b = deferred<TimelinePage>();
+    const earlier = vi.spyOn(api, "getTaskTimeline").mockReturnValueOnce(a.promise).mockReturnValueOnce(b.promise);
+    vi.mocked(queries.taskTimeline)
+      .mockResolvedValueOnce(page(mention(2, "old"), "back"))
+      .mockResolvedValueOnce(page(mention(3, "audit"), null, mention(1, "old edit")))
+      .mockResolvedValueOnce(page(mention(2, "new", "T2"), "back"));
+    const { result, rerender } = renderHook((id) => useTaskDetailChatTab({ id, task: task({ id }), roles: [] }),
+      { initialProps: "T1" });
+    await act(() => result.current.refreshChat());
+    let first!: Promise<void>;
+    act(() => { first = result.current.loadEarlierTimeline(); });
+    await act(() => result.current.refreshChat());
+    rerender("T2");
+    await act(() => result.current.refreshChat());
+    let second!: Promise<void>;
+    act(() => { second = result.current.loadEarlierTimeline(); });
+    await act(async () => { a.resolve(page(mention(1, "stale"), null)); await first; });
+    expect(earlier.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    await act(() => result.current.loadEarlierTimeline());
+    expect(earlier).toHaveBeenCalledTimes(2);
+    await act(async () => { b.resolve(page(mention(1, "first", "T2"), null)); await second; });
+    expect(result.current.timeline.map(e => e.payload.body)).toEqual(["first", "new"]);
   });
 
   it("loads the task shell and chat-tab data through the refresh plan", async () => {

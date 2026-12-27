@@ -1543,6 +1543,10 @@ class TimelinePageOut(BaseModel):
     """
 
     items: list[TimelineEventOut]
+    replacements: list[TimelineEventOut] = Field(
+        default_factory=list,
+        description="Updated mentions on incremental pages only. Replace loaded "
+                    "rows by key without changing pagination.")
     next_cursor: str | None = None
     has_more: bool = False
 

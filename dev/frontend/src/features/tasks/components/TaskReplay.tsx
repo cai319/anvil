@@ -9,7 +9,7 @@ import {
   type WorkflowHistoryItem,
   type WorkflowMetrics,
 } from "../../../app/api";
-import type { WorkflowStepStatus } from "../../../generated/statusVocabulary";
+import { indexReplaySteps } from "../model/replaySteps";
 import { queries } from "../../../app/queries";
 import { isAbortError } from "../../../shared/api/requestControl";
 import { PageHeader } from "../../../shared/ui/ui";
@@ -58,15 +58,6 @@ const STEP_LABEL: Record<string, string> = {
 };
 
 const SPEEDS = [1, 2, 4, 8, 16];
-
-function stepStatus(status: string): WorkflowStepStatus {
-  if (status === "rework" || status === "retrying" || status === "rejected") return "pending";
-  if (status === "rework_exhausted") return "failed";
-  if (status === "escalated") return "submitted";
-  if (status === "planned") return "approved";
-  if (status in STATUS_META) return status as WorkflowStepStatus;
-  return "pending";
-}
 
 function nameOf(ev: TimelineEvent, roleNames: Map<string, string>): string {
   const slug = ev.role || "system";
@@ -176,14 +167,13 @@ export function TaskReplay({ id }: { id: string }) {
     setMetricsError(null);
     Promise.all([
       api.getTask(id, { signal: request.signal }),
-      api.getAllTaskTimeline(id),
+      api.getAllTaskTimeline(id, 200, request.signal),
       queries.roles({ includeDeleted: true, signal: request.signal }),
       queries.taskWorkflowHistory(id, { signal: request.signal }),
     ]).then(async ([t, tl, rs, hs]) => {
       if (!request.isCurrent()) return;
-      const sorted = [...tl].sort((a, b) => a.ts.localeCompare(b.ts));
       setTask(t);
-      setTimeline(sorted);
+      setTimeline(tl);
       setRoles(rs);
       setHistory(hs);
       const latest = hs[0];
@@ -244,21 +234,11 @@ export function TaskReplay({ id }: { id: string }) {
     [workflow],
   );
 
-  const stepStates = useMemo(() => {
-    const map = new Map<string, WorkflowStepStatus>();
-    for (const s of replaySteps) map.set(s.step_id, "pending");
-    for (const ev of events.slice(0, cursor)) {
-      if (ev.kind !== "step") continue;
-      // v1.8x: canonical execution identity is slice_id; legacy events carry step.
-      const payload = ev.payload as Record<string, unknown>;
-      const sid = String(payload.slice_id ?? payload.step ?? "");
-      if (!sid || !map.has(sid)) continue;
-      map.set(sid, stepStatus(String(ev.payload.status ?? "")));
-    }
-    return map;
-  }, [replaySteps, events, cursor]);
-
-  const visible = useMemo(() => events.slice(0, cursor), [events, cursor]);
+  const statesAt = useMemo(
+    () => indexReplaySteps(events, replaySteps),
+    [events, replaySteps],
+  );
+  const stepStates = useMemo(() => statesAt(cursor), [statesAt, cursor]);
   const doneCount = [...stepStates.values()].filter(
     (s) => isDoneStatus(s)).length;
   const progress = replaySteps.length
@@ -355,7 +335,8 @@ export function TaskReplay({ id }: { id: string }) {
 
       <div className="replay-layout">
         <VirtualList
-          items={visible}
+          items={events}
+          itemCount={cursor}
           itemHeight={96}
           overscan={6}
           className="replay-stream card"
@@ -384,7 +365,7 @@ export function TaskReplay({ id }: { id: string }) {
                 role={role}
                 roleMeta={roleMeta}
                 roleName={nameOf(ev, roleNames)}
-                isCurrent={i === visible.length - 1}
+                isCurrent={i === cursor - 1}
               />
             );
           }}

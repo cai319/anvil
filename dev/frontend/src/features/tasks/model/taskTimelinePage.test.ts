@@ -171,6 +171,45 @@ describe("task timeline incremental delta (#450)", () => {
     expect(delta.hasMore).toBe(true);
   });
 
+  it("replaces only loaded mentions of the same task without moving either cursor", () => {
+    const original = ev("activity-1", "t1", "mention");
+    original.payload = { mention_state: "live", reply_required: true, questions: ["A"] };
+    const old = applyLatestTimelinePage(EMPTY_TIMELINE_PAGE_STATE, page(
+      [original, ev("activity-2", "t2"), ev("activity-3", "t3", "mention")], "back", true,
+    ));
+    const withdrawn = { ...original, payload: { mention_state: "withdrawn", reply_required: false } };
+    const audit = ev("audit-4", "t3", "mention.withdraw");
+    const response = {
+      ...page([audit], "forward", true),
+      replacements: [
+        withdrawn, { ...withdrawn, key: "activity-2", ts: "t2" },
+        { ...withdrawn, key: "activity-3", ts: "t3", task_id: "T2" },
+        { ...withdrawn, key: "activity-0", ts: "t0" },
+        { ...audit, payload: {} },
+      ],
+    };
+    const delta = applyTimelineDeltaPage(old, response);
+    expect(delta.events).toEqual([withdrawn, old.events[1], old.events[2], audit]);
+    expect(delta.events[0]).toBe(withdrawn);
+    expect(original.payload.questions).toEqual(["A"]);
+    expect(latestTimelineEventKey(delta.events)).toBe("audit-4");
+    expect(delta.nextCursor).toBe("back");
+    expect(applyTimelineDeltaPage(delta, structuredClone(response)).events).toBe(delta.events);
+  });
+
+  it("ignores unseen, unscoped or invalid replacements and never derives a row from audit text", () => {
+    const current = ev("activity-1", "t1", "mention");
+    const state = applyLatestTimelinePage(EMPTY_TIMELINE_PAGE_STATE, page([current], null, false));
+    const replacements = [
+      { ...current, key: "activity-2" }, { ...current, task_id: null },
+      { ...current, kind: "comment" }, { ...current, ts: "t0" },
+    ];
+    expect(applyTimelineDeltaPage(state, { ...page([], null, false), replacements }).events)
+      .toBe(state.events);
+    const audit = ev("audit-2", "t3", "mention.edit");
+    expect(applyTimelineDeltaPage(state, page([audit], null, false)).events[0]).toBe(current);
+  });
+
   it("seeds an empty timeline from the first non-empty delta", () => {
     const delta = applyTimelineDeltaPage(EMPTY_TIMELINE_PAGE_STATE, page([
       ev("activity-10", "t10"),

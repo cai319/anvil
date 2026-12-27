@@ -12,6 +12,8 @@ import { DEFAULT_VIRTUAL_OVERSCAN, virtualWindow } from "../data/listWindow";
 
 export interface VirtualListProps<T> {
   items: readonly T[];
+  /** Render a prefix without copying it, e.g. up to the replay cursor. */
+  itemCount?: number;
   /** Estimated fixed row height used for viewport math; rows keep natural height. */
   itemHeight: number;
   overscan?: number;
@@ -40,6 +42,7 @@ export interface VirtualListProps<T> {
  */
 export function VirtualList<T>({
   items,
+  itemCount = items.length,
   itemHeight,
   overscan = DEFAULT_VIRTUAL_OVERSCAN,
   className,
@@ -79,13 +82,14 @@ export function VirtualList<T>({
     if (containerRef) containerRef.current = node;
   };
 
+  const total = Math.min(items.length, Math.max(0, Math.floor(itemCount) || 0));
   const range = useMemo(() => virtualWindow({
-    total: items.length,
+    total,
     scrollTop,
     viewportHeight,
     itemHeight,
     overscan,
-  }), [items.length, scrollTop, viewportHeight, itemHeight, overscan]);
+  }), [total, scrollTop, viewportHeight, itemHeight, overscan]);
 
   const rows = useMemo(
     () => items.slice(range.start, range.end),
@@ -104,7 +108,7 @@ export function VirtualList<T>({
       style={{ overflowY: "auto", ...style }}
       onScroll={handleScroll}
       aria-label={ariaLabel}
-      data-virtual-total={items.length}
+      data-virtual-total={total}
     >
       <div
         className="virtual-list-body"
@@ -117,7 +121,7 @@ export function VirtualList<T>({
             aria-hidden="true"
           />
         )}
-        {items.length === 0 && empty}
+        {total === 0 && empty}
         {rows.map((item, offset) => {
           const index = range.start + offset;
           const rowClass = typeof rowClassName === "function"

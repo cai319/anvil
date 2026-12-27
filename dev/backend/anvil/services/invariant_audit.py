@@ -128,15 +128,16 @@ def _violation(invariant: str, *, object_type: str, object_id: str,
 
 def _workflow_rows(conn: sqlite3.Connection, *, workflow_id: str | None,
                    task_id: str | None) -> list[dict]:
-    sql = "SELECT id, task_id, status FROM workflows WHERE 1=1"
+    sql = ("SELECT w.id, w.task_id, w.status, t.status AS task_status, t.archived_at "
+           "FROM workflows w LEFT JOIN tasks t ON t.id=w.task_id WHERE 1=1")
     params: list = []
     if workflow_id:
-        sql += " AND id=?"
+        sql += " AND w.id=?"
         params.append(workflow_id)
     if task_id:
-        sql += " AND task_id=?"
+        sql += " AND w.task_id=?"
         params.append(task_id)
-    sql += " ORDER BY id"
+    sql += " ORDER BY w.id"
     return [dict(row) for row in conn.execute(sql, params).fetchall()]
 
 
@@ -196,7 +197,7 @@ def _step_row_to_unit(row: sqlite3.Row | dict, task_id: str | None) -> dict:
 def _load_units(conn: sqlite3.Connection,
                 workflows: list[dict]) -> tuple[dict[str, list[dict]],
                                                 dict[str, dict]]:
-    """Load Slice units per workflow; fall back to steps when no Slices exist."""
+    """Resolve legacy fallback per executable identity, even in mixed workflows."""
     tasks_by_wf = {str(wf["id"]): wf.get("task_id") for wf in workflows}
     wids = [str(wf["id"]) for wf in workflows]
     if not wids:
@@ -215,24 +216,20 @@ def _load_units(conn: sqlite3.Connection,
             slices_by_wf.setdefault(wid, []).append(
                 _slice_row_to_unit(row, tasks_by_wf.get(wid)))
 
-    # Legacy / seed databases carry steps but no expanded Slice rows. Their
-    # workflow_slices table is empty, so only synthesize units for workflows
-    # that have no Slice row at all.
-    empty_wids = [wid for wid in wids if not slices_by_wf.get(wid)]
-    for chunk in _chunks(empty_wids):
-        marks = ",".join("?" for _ in chunk)
         for row in conn.execute(
                 f"SELECT workflow_id, step_id, title, body_step_id, cycle_key, "
                 f"slice_key, loop_id, loop_header_id, slice_kind, status, "
                 f"depends_on_json, cycle_spec_json, run_id "
-                f"FROM workflow_steps WHERE workflow_id IN ({marks}) "
-                f"AND COALESCE(slice_kind,'plain') <> 'loop_header' "
+                f"FROM workflow_steps s WHERE workflow_id IN ({marks}) "
+                "AND s.slice_kind IS NOT 'loop_header' AND s.step_id<>'' "
+                "AND NOT EXISTS (SELECT 1 FROM workflow_slices c "
+                "WHERE c.workflow_id=s.workflow_id AND c.slice_id=s.step_id) "
                 f"ORDER BY workflow_id, rowid", chunk).fetchall():
             wid = str(row["workflow_id"])
             slices_by_wf.setdefault(wid, []).append(
                 _step_row_to_unit(row, tasks_by_wf.get(wid)))
 
-    units_by_wf = {wid: slices_by_wf.get(wid, []) for wid in wids}
+    units_by_wf = slices_by_wf
     units_by_id: dict[tuple[str, str], dict] = {}
     for wid, units in units_by_wf.items():
         for unit in units:
@@ -556,24 +553,6 @@ def _resolve_todo_scope(conn: sqlite3.Connection, todo: dict,
     }
 
 
-def _rework_escalation_active(conn: sqlite3.Connection, todo: dict) -> bool:
-    object_type = todo["object_type"]
-    object_id = todo["object_id"]
-    if object_type == "workflow_step":
-        wid, _, sid = object_id.partition(":")
-        row = conn.execute(
-            "SELECT status, failure_reason FROM workflow_steps "
-            "WHERE workflow_id=? AND step_id=?", (wid, sid)).fetchone()
-        return (row is not None and row["status"] == "failed"
-                and row["failure_reason"] == "rework_escalated")
-    if object_type == "task":
-        row = conn.execute(
-            "SELECT review_escalated_at FROM tasks WHERE id=?",
-            (object_id,)).fetchone()
-        return row is not None and bool(row["review_escalated_at"])
-    return True
-
-
 def _todo_matches_wait(todo: dict, *, sources: frozenset[str],
                        workflow_id: str, task_id: str | None,
                        step_id: str | None) -> bool:
@@ -609,8 +588,17 @@ def _audit_wait_todo_mismatch(conn: sqlite3.Connection,
     has_filter = bool(workflow_id or task_id)
     scope_wids = {str(wf["id"]) for wf in workflows}
     scope_tids = {str(wf["task_id"]) for wf in workflows if wf.get("task_id")}
-    if task_id:
+    if task_id and not workflow_id:
         scope_tids.add(str(task_id))
+
+    def in_scope(wid, tid):
+        # A known workflow takes precedence over a shared parent task.
+        if not has_filter:
+            return True
+        if workflow_id and wid:
+            return wid in scope_wids
+        return tid in scope_tids or wid in scope_wids
+
     caches: dict = {}
 
     # 1) Derive the authoritative swept wait predicates.
@@ -625,9 +613,7 @@ def _audit_wait_todo_mismatch(conn: sqlite3.Connection,
             continue
         for draft in drafts:
             meta_wid, meta_tid = _draft_workflow_id(draft)
-            if has_filter and not (
-                    (meta_wid and meta_wid in scope_wids)
-                    or (meta_tid and meta_tid in scope_tids)):
+            if not in_scope(meta_wid, meta_tid):
                 continue
             object_type = str(draft.shape.object_type)
             object_id = str(draft.object_id)
@@ -652,9 +638,7 @@ def _audit_wait_todo_mismatch(conn: sqlite3.Connection,
         if str(todo.get("source") or "") not in _WAIT_SOURCES:
             continue
         resolved = _resolve_todo_scope(conn, todo, caches)
-        if has_filter and not (
-                (resolved["resolved_workflow_id"] in scope_wids)
-                or (resolved["resolved_task_id"] in scope_tids)):
+        if not in_scope(resolved["resolved_workflow_id"], resolved["resolved_task_id"]):
             continue
         open_todos.append(resolved)
     audited["open_human_todos"] = len(open_todos)
@@ -683,17 +667,15 @@ def _audit_wait_todo_mismatch(conn: sqlite3.Connection,
                     f"{meta['action']}"),
             }))
 
-    # 4) Open wait todo whose predicate no longer holds.
-    for todo in open_todos:
-        source = str(todo.get("source") or "")
-        key = (todo["object_type"], str(todo["object_id"]), todo["action"])
-        if source in _WAIT_SWEPT_SOURCES:
-            if key in derived:
-                continue
-        elif source == "rework_escalation":
-            if _rework_escalation_active(conn, todo):
-                continue
-        else:
+    # 4) Compare both directions against the same producer facts.
+    escalations = {
+        (entry.object_type, str(entry.object_id), entry.action): entry
+        for entry in wait_catalog.entries_for_source(conn, "rework_escalation")
+        if entry.signal and in_scope(entry.workflow_id, entry.task_id)
+    }
+    for key, todo in open_by_key.items():
+        source = str(todo["source"])
+        if key in (escalations if source == "rework_escalation" else derived):
             continue
         violations.append(_violation(
             "wait_human_todo_mismatch",
@@ -707,16 +689,7 @@ def _audit_wait_todo_mismatch(conn: sqlite3.Connection,
     # 4b) Producer-owned Wait Catalog waits (rework escalation) must point at
     # a matching open todo. Swept sources are already covered above through
     # their derived drafts; suspended is a generic container without a card.
-    from . import wait_catalog
-
-    for entry in wait_catalog.entries_for_source(conn, "rework_escalation"):
-        if not entry.signal:
-            continue
-        if has_filter and not (
-                (entry.workflow_id and entry.workflow_id in scope_wids)
-                or (entry.task_id and entry.task_id in scope_tids)):
-            continue
-        key = (entry.object_type, str(entry.object_id), entry.action)
+    for key, entry in escalations.items():
         if key in open_by_key or key in derived:
             continue
         violations.append(_violation(
@@ -737,30 +710,24 @@ def _audit_wait_todo_mismatch(conn: sqlite3.Connection,
             }))
 
     # 5) Waiting facts must point at a matching open HumanTodo.
-    task_status: dict[str, str] = {}
-    for wf in workflows:
-        tid = wf.get("task_id")
-        if not tid:
-            continue
-        tid = str(tid)
-        if tid not in task_status:
-            row = conn.execute(
-                "SELECT status, archived_at FROM tasks WHERE id=?",
-                (tid,)).fetchone()
-            task_status[tid] = (
-                str(row["status"]) if row is not None and not row["archived_at"]
-                else "")
-        if task_status[tid] not in ("in_progress", "in_review"):
-            continue
-        wid = str(wf["id"])
-        wf_fact, step_facts = wait_catalog.workflow_wait_facts(conn, wid, task_id=tid)
+    active = {str(wf["id"]): str(wf["task_id"]) for wf in workflows
+              if wf.get("task_id") and not wf["archived_at"]
+              and wf["task_status"] in ("in_progress", "in_review")}
+    by_scope = {}
+    for todo in open_todos:
+        owner = todo["resolved_workflow_id"]
+        key = ("workflow", owner) if owner is not None else ("task", todo["resolved_task_id"])
+        by_scope.setdefault(key, []).append(todo)
+    for wid, (wf_fact, step_facts) in wait_catalog.active_workflow_wait_facts(conn, active).items():
+        tid = active[wid]
+        candidates = by_scope.get(("workflow", wid), []) + by_scope.get(("task", tid), [])
         if wf_fact.waiting_for_human:
             audited["wait_facts"] = audited.get("wait_facts", 0) + 1
             sources = _SIGNAL_SOURCES.get(
                 str(wf_fact.waiting_reason), frozenset())
             if not any(_todo_matches_wait(
                     todo, sources=sources, workflow_id=wid, task_id=tid,
-                    step_id=None) for todo in open_todos):
+                    step_id=None) for todo in candidates):
                 violations.append(_violation(
                     "wait_human_todo_mismatch",
                     object_type="workflow",
@@ -782,7 +749,7 @@ def _audit_wait_todo_mismatch(conn: sqlite3.Connection,
                 str(fact.waiting_reason), frozenset())
             if any(_todo_matches_wait(
                     todo, sources=sources, workflow_id=wid, task_id=tid,
-                    step_id=step_id) for todo in open_todos):
+                    step_id=step_id) for todo in candidates):
                 continue
             violations.append(_violation(
                 "wait_human_todo_mismatch",

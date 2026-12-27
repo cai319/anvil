@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from .. import config, run_status
 from ..services import daemon as daemon_service
 from ..services import dispatch as dispatch_service
-from ..services import run_delivery
+from ..services import canonical_steps, run_delivery
 from ..services import runs as runs_service
 from ..services import tasks as tasks_service
 from ..util import now_iso, seconds_since
@@ -198,10 +198,7 @@ class ReapPhases:
         rows = conn.execute(
             f"""SELECT r.id, r.status AS run_status
                  FROM runs r
-                 LEFT JOIN workflow_slices c
-                   ON c.workflow_id=r.workflow_id AND c.slice_id=r.step_id
-                 LEFT JOIN workflow_steps s
-                   ON c.slice_id IS NULL AND s.workflow_id=r.workflow_id AND s.step_id=r.step_id
+                 {canonical_steps.RUN_BINDING_JOINS}
                 WHERE r.status IN ({run_status.sql_list(run_status.DISPATCHABLE_RUN_STATUSES)})
                   AND r.workflow_id IS NOT NULL AND r.step_id IS NOT NULL
                   AND (COALESCE(c.status,s.status) IS NOT 'running'

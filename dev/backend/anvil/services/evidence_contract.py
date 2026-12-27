@@ -292,20 +292,6 @@ def normalize_definition_contracts(definition: dict, *,
     return out
 
 
-def _node_explicit_verifier(node: dict, role_mapping: dict) -> str | None:
-    vc = canonical_contract_fields(node).get("verification_contract")
-    if isinstance(vc, dict):
-        for key in ("verifier_role", "verifier_meeple"):
-            value = str(vc.get(key) or "").strip()
-            if value:
-                return role_mapping.get(value, value)
-    for key in ("verifier_role", "reviewer", "verifier", "verifier_meeple"):
-        value = str(node.get(key) or "").strip()
-        if value:
-            return role_mapping.get(value, value)
-    return None
-
-
 def _contract_shape_issue(code: str, message: str, path: str) -> dict:
     return {"code": code, "message": message, "path": path}
 

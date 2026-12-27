@@ -254,3 +254,72 @@ def test_timeline_after_id_sql_count_is_constant_as_history_grows(tmp_path):
         assert len(large_rec.queries) <= 20, large_rec.queries
     finally:
         conn.close()
+
+
+def test_delta_batches_replacements_and_preserves_outer_transaction(tmp_path):
+    from contextlib import closing
+
+    counts = []
+    with closing(connect(str(tmp_path / "edits.db"))) as conn:
+        for size in (1, 50, 200):
+            tid = f"T-DELTA-{size}"
+            _seed_task(conn, tid)
+            ids = _seed_mentions(conn, tid, size)
+            _seed_history(conn, tid, 1, start_second=300000)
+            anchor = tasks_service.timeline_page(conn, tid, limit=1)["items"][0]["key"]
+            conn.executemany(
+                "INSERT INTO audit (task_id, action, payload_json, created_at) "
+                "VALUES (?, 'mention.edit', ?, '2026-01-10')",
+                [(tid, json.dumps({"mention_id": mid})) for mid in ids])
+            recorded = _QueryRecorder(conn)
+            page = tasks_service.timeline_page(recorded, tid, after_id=anchor, limit=200)
+            assert conn.in_transaction
+            assert [r["payload"]["request_id"] for r in page["replacements"]] == [
+                f"D-{mid}" for mid in ids]
+            assert len(page["items"]) == size and not page["has_more"]
+            counts.append(len(recorded.queries))
+            conn.rollback()
+            assert not tasks_service.timeline_page(conn, tid, after_id=anchor)["items"]
+        assert len(set(counts)) == 1 and counts[0] <= 20
+
+
+def test_delta_projection_uses_one_snapshot_and_recovers_on_read_failure(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    import pytest
+    from anvil.db import open_conn
+
+    path = str(tmp_path / "concurrent-mention.db")
+    tid = "T-CONCURRENT"
+    with closing(connect(path)) as conn, closing(open_conn(path)) as writer:
+        _seed_task(conn, tid)
+        mid, = _seed_mentions(conn, tid, 1)
+        _seed_history(conn, tid, 1, start_second=300000)
+        anchor = tasks_service.timeline_page(conn, tid, limit=1)["items"][0]["key"]
+        tasks_service.edit_mention(writer, mid, actor="dev", message="edited")
+        before = tasks_service.timeline(conn, tid)
+
+        class ConcurrentWithdrawal(_QueryRecorder):
+            def execute(self, sql, *args, **kwargs):
+                if "AND kind='mention' AND id IN" in sql:
+                    tasks_service.withdraw_mention(writer, mid, actor="dev")
+                return super().execute(sql, *args, **kwargs)
+
+        page = tasks_service.timeline_page(ConcurrentWithdrawal(conn), tid, after_id=anchor)
+        assert not conn.in_transaction
+        assert page["items"] == before[2:]
+        assert page["replacements"] == before[:1]
+
+        class BrokenRead(_QueryRecorder):
+            def execute(self, sql, *args, **kwargs):
+                if "AND kind='mention' AND id IN" in sql:
+                    raise sqlite3.OperationalError("interrupted")
+                return super().execute(sql, *args, **kwargs)
+
+        with pytest.raises(sqlite3.OperationalError, match="interrupted"):
+            tasks_service.timeline_page(BrokenRead(conn), tid, after_id=anchor)
+        assert not conn.in_transaction
+        retried = tasks_service.timeline_page(conn, tid, after_id=anchor)
+        assert retried["replacements"][0]["payload"]["mention_reason"] == "withdrawn"
+        assert len(retried["items"]) == 2

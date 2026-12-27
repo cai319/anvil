@@ -37,6 +37,23 @@ afterEach(() => {
 });
 
 describe("工作流内的决策与复核", () => {
+  it("retains each role blocker and only enables approval once all are cleared", async () => {
+    const blocked: BoardDraft = { ...draft, role_suggestion_blockers: [
+      { draft_id: "D2", status: "pending", apply_mode: "authorize", requested_assignees: ["qa"],
+        reason: "pending_role_suggestion", created_at: "" },
+      { draft_id: "D3", status: "approved", apply_mode: "authorize", requested_assignees: ["pm"],
+        reason: "authorization_not_consumed", planner: "cindy", unbound_roles: ["pm"], created_at: "" },
+    ] };
+    const view = render(<DraftApprovalCard {...props} draft={blocked} />);
+    await ready();
+    const button = screen.getByRole("button", { name: "先处理角色建议" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(button.title).toBe("先处理角色建议 D2（qa）；角色授权已批准，等待 cindy 创建/绑定（未绑定：pm）");
+    expect(screen.getByText(button.title)).toBeTruthy();
+    view.rerender(<DraftApprovalCard {...props} />);
+    expect((screen.getByRole("button", { name: /批准工作流及/ }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it("focuses the linked draft and approves the edits in one request", async () => {
     window.history.replaceState({}, "", "/tasks/T1?tab=chat&draft=D1");
     render(<DraftApprovalCard {...props} />);

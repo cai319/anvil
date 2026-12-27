@@ -285,6 +285,47 @@ describe("shared query cache across consumers (#450)", () => {
     expect(fetchMock.mock.calls.length).toBe(7);
   });
 
+  it.each([0, 1])("cancels subscriber %i without cancelling its peer", async index => {
+    const { queries } = await import("./queries");
+    let finish!: (value: Response) => void;
+    const response = new Promise<Response>(resolve => { finish = resolve; });
+    fetchMock.mockImplementation((_url: string, init: RequestInit) => {
+      const signal = init.signal!;
+      return Promise.race([response, new Promise<Response>((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      })]);
+    });
+    const readers = [new AbortController(), new AbortController()];
+    const results = readers.map(reader => queries.roleRuntimes({ signal: reader.signal }));
+    const completed = Promise.allSettled(results);
+    readers[index].abort();
+    const abortedWhileShared = fetchMock.mock.calls[0][1].signal.aborted;
+    finish(okResponse(RUNTIMES));
+    const statuses = await completed;
+    expect(abortedWhileShared).toBe(false);
+    expect(statuses[index]).toMatchObject({ status: "rejected", reason: { name: "AbortError" } });
+    expect(statuses[1-index]).toEqual({ status: "fulfilled", value: RUNTIMES });
+    expect(await queries.roleRuntimes()).toEqual(RUNTIMES);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("only aborts the underlying request after the final reader leaves", async () => {
+    const { queries } = await import("./queries");
+    fetchMock.mockImplementation((_url: string, init: RequestInit) =>
+      new Promise((_, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason))));
+    const a = new AbortController();
+    const b = new AbortController();
+    const completed = Promise.allSettled([a, b].map(({ signal }) => queries.taskWorkflowDetail("T1", { signal })));
+    const underlying = fetchMock.mock.calls[0][1].signal;
+    a.abort();
+    const abortedWhileShared = underlying.aborted;
+    b.abort();
+    expect((await completed).map(r => r.status)).toEqual(["rejected", "rejected"]);
+    expect(abortedWhileShared).toBe(false);
+    expect(underlying.aborted).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("does not attach a remounted inbox to the previous aborted request", async () => {
     const { queries } = await import("./queries");
     const { api } = await import("./api");

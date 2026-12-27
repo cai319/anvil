@@ -13,7 +13,7 @@ class WorkflowCandidates:
     def __init__(self):
         # Acknowledgements are local. A new scheduler always checks every workflow.
         self._seen: dict[str, tuple[bytes, datetime | None]] = {}
-        self._cursor = ""
+        self._sweep: list[str] = []
         self._busy: set[str] = set()
 
     def select(self, conn, now: datetime):
@@ -25,20 +25,25 @@ class WorkflowCandidates:
             "AND t.status NOT IN ('done','closed','in_review') "
             "AND t.archived_at IS NULL").fetchall()
         if not rows or dispatch_plan.dispatch_mode() != dispatch_plan.MODE_PLAN:
+            self._sweep.clear()
             self._seen.clear()
             self._busy.clear()
             return rows
 
-        # Reserve one slot per tick, independent of traffic and SQL row order.
-        # Keep the old dispatch order for competing roles, except busy locks.
+        # Freeze the sweep membership for one round. Newly inserted IDs
+        # are still planned immediately but cannot keep cutting in line.
         ids = {row["id"] for row in rows}
-        self._cursor = min((wid for wid in ids if wid > self._cursor), default=min(ids))
+        while self._sweep and self._sweep[-1] not in ids:
+            self._sweep.pop()
+        if not self._sweep:
+            self._sweep = sorted(ids, reverse=True)
+        sweep_id = self._sweep.pop()
         selected = []
         sleeping = {}
         for row in rows:
             wid = row["id"]
             seen = self._seen.get(wid)
-            if (wid != self._cursor and seen and seen[0] == row["version"]
+            if (wid != sweep_id and seen and seen[0] == row["version"]
                     and (seen[1] is None or seen[1] > now)):
                 sleeping[wid] = seen
             else:

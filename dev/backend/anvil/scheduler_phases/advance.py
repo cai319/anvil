@@ -19,7 +19,7 @@ from ..services import dispatch_plan, durable_recovery
 from ..services import failure_taxonomy
 from ..services import leases
 from ..services import ledger
-from ..services import runs as runs_service
+from ..services import rework, runs as runs_service
 from ..services import slice_decisions
 from ..services import step_recovery, workflow_common
 from ..services import step_wake_budget
@@ -49,26 +49,7 @@ class AdvancePhases:
         leases.reap_expired(conn)
         # A holder that never renewed loses the step; the retry path re-dispatches
         # with a new fence so a zombie run cannot submit.
-        expired_ids = {
-            str(row["id"]) for row in conn.execute(
-                "SELECT id FROM leases WHERE status='expired'").fetchall()
-        }
-        expired_steps: list[tuple[str, str]] = []
-        if expired_ids:
-            candidate_wids = canonical_steps.workflow_ids_for_steps(
-                conn,
-                "SELECT workflow_id, slice_id AS step_id, lease_id "
-                "FROM workflow_slices WHERE status='running' "
-                "AND lease_id IS NOT NULL "
-                "UNION SELECT workflow_id, step_id, lease_id "
-                "FROM workflow_steps WHERE status='running' "
-                "AND lease_id IS NOT NULL")
-            for wid in candidate_wids:
-                for row in canonical_steps.load_step_rows(conn, wid):
-                    if (str(row.get("status") or "") == "running"
-                            and str(row.get("lease_id") or "") in expired_ids):
-                        expired_steps.append((wid, str(row["step_id"])))
-        for wid, step_id in sorted(set(expired_steps)):
+        for wid, step_id in canonical_steps.expired_lease_steps(conn):
             workflow_service.fail_step(
                 conn, wid, step_id,
                 "lease_expired", "environment", failure_class="lease_expired",
@@ -128,14 +109,7 @@ class AdvancePhases:
             wid = wf["id"]
             wf_request_id = wf["request_id"]
 
-            def starter(role, task_id, prompt, step, _wid=wid,
-                        _request_id=wf_request_id, commit=True):
-                return runs_service.create_run(
-                    conn, role, task_id, prompt=prompt,
-                    step_id=step["step_id"], workflow_id=_wid,
-                    slice_key=step.get("cycle_key"),
-                    stage=step.get("stage"), origin="step",
-                    request_id=_request_id, commit=commit)
+            starter = rework.workflow_starter(conn, wid, wf_request_id)
 
             try:
                 with request_context.request_scope(wf_request_id):
@@ -580,79 +554,51 @@ class AdvancePhases:
         run/step 且进程证据存活的过期 lease 做显式 stall 续租，不把暂停误判成
         新的 lease 失败。
         """
+        own_tx = not conn.in_transaction
         now_dt = datetime.now(timezone.utc)
         if stall_gap is _UNSET:
             stall_gap = self._record_advance_clock(conn, now_dt)
-        daemon = self._get_daemon()
-        candidate_wids = canonical_steps.workflow_ids_for_steps(
-            conn,
-            "SELECT workflow_id FROM workflow_slices "
-            "WHERE status='running' AND run_id IS NOT NULL "
-            "UNION SELECT workflow_id FROM workflow_steps "
-            "WHERE status='running' AND run_id IS NOT NULL")
-        renewed = False
-        stall_reconcile = (
-            stall_gap is not None
-            and stall_gap >= self._stall_gap_threshold())
-        for wid in candidate_wids:
-            for row in canonical_steps.load_step_rows(conn, wid):
-                if str(row.get("status") or "") != "running":
-                    continue
-                lease_id = str(row.get("lease_id") or "") or None
-                run_id = str(row.get("run_id") or "") or None
-                if not lease_id or not run_id:
-                    continue
-                run = conn.execute(
-                    "SELECT status, role_slug, native_session_id "
-                    "FROM runs WHERE id=?", (run_id,)).fetchone()
-                if run is None or str(run["status"]) not in (
-                        "running", "suspended"):
-                    continue
-                lease = conn.execute(
-                    "SELECT status, expires_at FROM leases WHERE id=?",
-                    (lease_id,)).fetchone()
-                if lease is None:
-                    continue
-                lease_status = str(lease["status"])
-                expires_at = parse_utc(lease["expires_at"])
-                expired = bool(expires_at is not None and expires_at <= now_dt)
-                if lease_status == "active" and not expired:
-                    try:
-                        leases.renew(
-                            conn, lease_id, commit=False,
-                            owner=row.get("role_slug"),
-                            fence=row.get("fence_token"))
-                        renewed = True
-                    except ConflictError:
-                        continue
-                    continue
-                if (stall_reconcile
-                        and lease_status in ("active", "expired")
-                        and expired
-                        and self._run_process_alive_for_renew(
-                            dict(run), run_id=run_id, daemon=daemon)):
+        stalled = stall_gap is not None and stall_gap >= self._stall_gap_threshold()
+        live = set()
+        if not conn.in_transaction or stalled:
+            # Do not acquire a writer for idle ticks. Probe liveness before
+            # taking the lock and accept only an unchanged binding afterwards.
+            rows = canonical_steps.renewal_rows(conn, stalled=stalled, probe=not stalled)
+            if not rows:
+                if own_tx and conn.in_transaction:
+                    conn.commit()  # standalone heartbeat only
+                return
+            if stalled:
+                daemon = self._get_daemon()
+                for row in rows:
+                    expiry = parse_utc(row["expires_at"])
+                    if (expiry and expiry <= now_dt and self._run_process_alive_for_renew(
+                            dict(row), run_id=row["step_run_id"], daemon=daemon)):
+                        live.add(tuple(row))
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        try:
+            for row in canonical_steps.renewal_rows(conn, stalled=bool(live)):
+                if live and tuple(row) in live:
                     try:
                         leases.reconcile_after_stall(
-                            conn, lease_id, commit=False,
-                            owner=row.get("role_slug"), run_id=run_id,
-                            fence=row.get("fence_token"))
-                        renewed = True
+                            conn, row["id"], commit=False, owner=row["owner"],
+                            run_id=row["step_run_id"], fence=row["fence_token"])
                         logger.info(
                             "reconciled expired lease after scheduler stall "
                             "workflow=%s step=%s run=%s gap=%.1fs",
-                            wid, row.get("step_id"), run_id, stall_gap or 0.0)
+                            row["workflow_id"], row["step_id"], row["step_run_id"], stall_gap)
                         continue
                     except ConflictError:
                         pass
-                if lease_status == "active" and expired:
-                    # Persist expiry exactly like the normal renew path so the
-                    # expiry/cleanup loop below fails this step.
+                if row["status"] == "active":
                     try:
-                        leases.renew(
-                            conn, lease_id, commit=False,
-                            owner=row.get("role_slug"),
-                            fence=row.get("fence_token"))
+                        leases.renew_step_in_batch(conn, row)
                     except ConflictError:
                         continue
-        if renewed:
-            conn.commit()
+            if own_tx:
+                conn.commit()
+        except BaseException:
+            if own_tx:
+                conn.rollback()
+            raise

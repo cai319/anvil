@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 
 from .. import config, run_status
 from ..util import ConflictError, jdumps, new_id, now_iso, seconds_since
-from . import context_router, ledger, roles as roles_service
+from . import canonical_steps, context_router, ledger, roles as roles_service
 from . import runs as runs_service
 from . import sandbox as sandbox_service
 from . import tasks as tasks_service
@@ -370,14 +370,9 @@ def _return_state(conn: sqlite3.Connection, row: dict) -> tuple[bool | None, str
         "SELECT status, archived_at FROM tasks WHERE id=?", (run["task_id"],)).fetchone()
     if task is None or task["status"] in ("done", "closed") or task["archived_at"]:
         return False, "return_task_terminal"
-    if row.get("return_step_id"):
-        step = conn.execute(
-            "SELECT ws.status, w.status AS wf_status "
-            "FROM workflow_steps ws JOIN workflows w ON w.id=ws.workflow_id "
-            "WHERE ws.run_id=? AND ws.step_id=?",
-            (run_id, row["return_step_id"])).fetchone()
-        if step is None or step["status"] != "running" or step["wf_status"] != "running":
-            return False, "return_step_not_running"
+    if row.get("return_step_id") and not canonical_steps.owns_running_slice(
+            conn, run_id, row["return_step_id"]):
+        return False, "return_step_not_running"
     slot = conn.execute(
         "SELECT 1 FROM role_task_sessions WHERE role_slug=? AND task_key=? LIMIT 1",
         (row.get("target_role"), context_key)).fetchone()
@@ -446,9 +441,7 @@ def _wake_publisher_after_no_return(conn: sqlite3.Connection, d: dict,
     step_id = handoff.step_id
     if not (handoff.task_id and workflow_id and step_id):
         return
-    step = conn.execute(
-        "SELECT status FROM workflow_steps WHERE workflow_id=? AND step_id=?",
-        (workflow_id, step_id)).fetchone()
+    step = canonical_steps.get_step_row(conn, workflow_id, step_id)
     if step is None or str(step["status"]) != "running":
         return
     wake_service.enqueue(
@@ -863,10 +856,7 @@ def _context_return_note(conn: sqlite3.Connection, run: dict) -> str:
     status = str(run.get("status") or "")
     lines = [f"你临时去处理的上下文「{title}」已结束（run {run['id']}，状态 {status}）。"]
     if run.get("step_id"):
-        step = conn.execute(
-            "SELECT title, summary, feedback, failure_reason FROM workflow_steps "
-            "WHERE workflow_id=? AND step_id=?",
-            (run.get("workflow_id"), run.get("step_id"))).fetchone()
+        step = canonical_steps.get_step_row(conn, run.get("workflow_id"), run["step_id"])
         if step is not None:
             if step["summary"]:
                 lines.append(f"结果摘要：{str(step['summary'])[:1200]}")
@@ -903,13 +893,9 @@ def _context_return_valid(conn: sqlite3.Connection, ret: sqlite3.Row,
         (ret["task_id"],)).fetchone()
     if task is None or task["status"] in ("done", "closed") or task["archived_at"]:
         return False
-    if ret["step_id"]:
-        step = conn.execute(
-            "SELECT ws.status, w.status AS wf_status FROM workflow_steps ws "
-            "JOIN workflows w ON w.id=ws.workflow_id WHERE ws.run_id=?",
-            (ret["id"],)).fetchone()
-        if step is None or step["status"] != "running" or step["wf_status"] != "running":
-            return False
+    if ret["step_id"] and not canonical_steps.owns_running_slice(
+            conn, ret["id"], ret["step_id"]):
+        return False
     slot = conn.execute(
         "SELECT 1 FROM role_task_sessions WHERE role_slug=? AND task_key=? LIMIT 1",
         (ret["role_slug"], ret_key)).fetchone()

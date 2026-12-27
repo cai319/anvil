@@ -637,3 +637,41 @@ def test_workflow_and_step_waits_share_one_collection_and_clear_together(conn, v
     fresh = read(conn, "W1")
     assert not fresh["waiting_for_human"]
     assert all(not step["waiting_for_human"] for step in fresh["steps"])
+
+
+def test_workflow_fact_reads_gate_once_and_keeps_lower_priority_steps(conn):
+    _seed_s2(conn)
+    _slice_decision(conn, slice_id="S2")
+    sql = []
+    conn.set_trace_callback(sql.append)
+    try:
+        fact, steps = human_wait.workflow_wait_facts(conn, "W1")
+    finally:
+        conn.set_trace_callback(None)
+    assert fact == steps["S1"] == human_wait.WaitFact(True, "gate", OLD)
+    assert steps["S2"] == human_wait.WaitFact(True, "slice_decision", OLD)
+    assert sum("s.gate=1" in query for query in sql) == 1
+
+
+def test_task_findings_never_outvote_workflow_rework(conn):
+    _seed_s9(conn)
+    conn.execute("UPDATE tasks SET status='in_review' WHERE id='T1'")
+    _board(conn, status="completed")
+    _finding(conn, status="submitted")
+    assert human_wait.evaluate_task_signals(conn, ["T1"])["T1"].id == "findings"
+    fact, steps = human_wait.workflow_wait_facts(conn, "W1")
+    assert fact == steps["S1"] == human_wait.WaitFact(True, "rework_escalation", OLD)
+
+
+def test_rework_scope_reuses_sql_parameters(conn):
+    import sqlite3
+
+    _seed_s9(conn)
+    old = conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 12)
+    try:
+        entries = human_wait.entries_for_source(
+            conn, "rework_escalation", task_ids=[f"T{i}" for i in range(6)],
+            workflow_ids=[f"W{i}" for i in range(6)])
+        assert [entry.object_id for entry in entries] == ["W1:S1"]
+    finally:
+        conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, old)

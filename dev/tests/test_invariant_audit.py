@@ -498,3 +498,99 @@ def test_workflow_steps_fallback_when_no_slice_rows_exist(tmp_path):
         assert report["audited"]["slices"] == 2
     finally:
         conn.close()
+
+
+def test_active_workflow_audit_batches_without_cross_task_waits(tmp_path):
+    conn = _conn(tmp_path)
+    try:
+        for i in range(401):
+            _task(conn, f"T{i}")
+            _workflow(conn, f"W{i}", f"T{i}")
+            _step(conn, f"W{i}", "shared", status="submitted", gate=int(i in (0, 400)))
+        conn.commit()
+        human_todos.sync(conn)
+        sql = []
+        conn.set_trace_callback(sql.append)
+        report = invariant_audit.audit(conn, now=NOW)
+        conn.set_trace_callback(None)
+        assert report["ok"], report["violations"]
+        assert report["audited"]["wait_facts"] == 4
+        assert report["audited"]["open_human_todos"] == 2
+        # Includes swept sources. No query per waiting or idle workflow.
+        assert len(sql) < 150, len(sql)
+        conn.execute("UPDATE tasks SET archived_at=? WHERE id='T400'", (NOW,))
+        assert invariant_audit.audit(conn)["audited"]["wait_facts"] == 2
+    finally:
+        conn.close()
+
+
+def test_rework_todo_checks_current_loop_slice_before_legacy_projection(tmp_path):
+    conn = _conn(tmp_path)
+    try:
+        _task(conn)
+        _workflow(conn)
+        _slice(conn, "W1", "S1", status="failed", slice_kind="loop_slice",
+               cycle_id="C1", loop_item_id="L", logical_step_id="impl")
+        conn.execute("UPDATE workflow_slices SET failure_reason='rework_escalated'")
+        human_todos.upsert(
+            conn, "workflow_step", "W1:S1", "rework_escalation", "l1_gate",
+            source="rework_escalation", blocking=True, task_id="T1", now=NOW)
+        conn.commit()
+        assert invariant_audit.audit(conn, now=NOW)["ok"]
+        _step(conn, "W1", "S1", status="failed", failure_reason="rework_escalated")
+        conn.execute("UPDATE workflow_slices SET status='approved', failure_reason=NULL")
+        report = invariant_audit.audit(conn, now=NOW)
+        assert report["counts"]["wait_human_todo_mismatch"] == 1
+        assert report["audited"]["wait_facts"] == 0
+    finally:
+        conn.close()
+
+
+def test_audit_scopes_workflows_before_task_fallback(tmp_path):
+    conn = _conn(tmp_path)
+    try:
+        _task(conn)
+        _workflow(conn)
+        _workflow(conn, "W2", status="done")
+        _step(conn, "W1", "S1", status="failed", failure_reason="rework_escalated")
+        _step(conn, "W1", "S2", status="submitted", gate=1)
+        conn.commit()
+        assert invariant_audit.audit(conn, workflow_id="W2")["ok"]
+        assert not invariant_audit.audit(conn, task_id="T1")["ok"]
+        human_todos.sync(conn)
+        assert invariant_audit.audit(conn, workflow_id="W2")["audited"]["open_human_todos"] == 0
+    finally:
+        conn.close()
+
+
+def test_audit_flags_rework_todos_that_lost_their_scope(tmp_path):
+    conn = _conn(tmp_path)
+    try:
+        _task(conn)
+        _workflow(conn, status="terminated")
+        _step(conn, "W1", "S1", status="failed", failure_reason="rework_escalated")
+        conn.execute("UPDATE tasks SET review_escalated_at=?", (NOW,))
+        for kind, key in [("workflow_step", "W1:S1"), ("task", "T1")]:
+            human_todos.upsert(conn, kind, key, "rework_escalation", "l1_gate",
+                               source="rework_escalation", task_id="T1", now=NOW)
+        conn.commit()
+        result = invariant_audit.audit(conn, task_id="T1")
+        assert result["counts"]["wait_human_todo_mismatch"] == 2
+        assert conn.execute("SELECT COUNT(*) FROM human_todos WHERE state='open'").fetchone()[0] == 2
+    finally:
+        conn.close()
+
+
+def test_mixed_workflow_cannot_hide_a_failed_legacy_dependency(tmp_path):
+    conn = _conn(tmp_path)
+    try:
+        _task(conn)
+        _workflow(conn)
+        _step(conn, "W1", "A", status="failed")
+        _slice(conn, "W1", "B", deps=["A"])
+        conn.commit()
+        result = invariant_audit.audit(conn)
+        assert result["audited"]["slices"] == 2
+        assert result["counts"]["failed_closure_pending"] == 1
+    finally:
+        conn.close()

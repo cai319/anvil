@@ -10,7 +10,8 @@ from .. import access
 from ._core import router
 
 
-@router.get("/{tid}/timeline", response_model=TimelinePageOut)
+@router.get("/{tid}/timeline", response_model=TimelinePageOut,
+            response_model_exclude_unset=True)
 def task_timeline(tid: str, limit: int = Query(50, ge=1, le=200),
                   cursor: str | None = None,
                   after_id: str | None = Query(

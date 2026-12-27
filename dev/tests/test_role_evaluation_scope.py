@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import json
 
-from anvil import db
+from anvil import config, db
+from anvil.services import role_evaluation
 from anvil.services import role_evaluation_scope as scope
 
 
@@ -401,5 +402,107 @@ def test_step_facts_include_reviews_and_engine_checks(tmp_path):
         assert step["checks"]["verdicts_by_status"] == {"met": 1}
         assert facts["reviews"] == {
             "total": 2, "approved": 1, "rejected": 1, "other": 0}
+    finally:
+        conn.close()
+
+
+def _loop_slice(conn, sid, *, run_id=None, status="approved"):
+    conn.execute(
+        "INSERT INTO workflow_slices (workflow_id,slice_id,step_id,logical_step_id,"
+        "slice_kind,title,role_slug,status,run_id,created_at,updated_at) "
+        "VALUES ('W',?,?, 'verify','loop_slice',?, 'current',?,?,'t','t')",
+        (sid, sid, sid, status, run_id))
+
+
+def test_loop_slice_only_and_shadowed_rows_belong_to_current_owner(tmp_path):
+    conn = _connect(tmp_path)
+    try:
+        _task(conn)
+        _workflow(conn, "W", "T1")
+        _step(conn, "W", "loop.a", "obsolete")
+        _step(conn, "W", "legacy", "current")
+        _loop_slice(conn, "loop.a")
+        _loop_slice(conn, "loop.b")
+        conn.commit()
+        before = conn.total_changes
+        facts = scope.episode_facts(conn, "T1", "current")
+        assert [s["step_id"] for s in facts["steps"]] == ["legacy", "loop.a", "loop.b"]
+        assert not scope.role_scope(conn, "T1", "obsolete")["owned_steps"]
+        assert conn.total_changes == before
+    finally:
+        conn.close()
+
+
+def test_terminal_evaluation_discovers_slice_only_owner_and_skips_stale_owner(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "ROLE_EVALUATION_ENABLED", True)
+    conn = _connect(tmp_path)
+    try:
+        _task(conn)
+        conn.execute("UPDATE tasks SET assignee='observer' WHERE id='T1'")
+        _workflow(conn, "W", "T1")
+        _step(conn, "W", "loop.a", "obsolete")
+        _loop_slice(conn, "loop.a")
+        _loop_slice(conn, "loop.b")
+        conn.commit()
+        rows = role_evaluation.evaluate_task(
+            conn, "T1", completion_key="done:1", terminal_status="done")
+        assert [(r["role_slug"], r["status"]) for r in rows] == [
+            ("current", "scored"), ("observer", "insufficient_evidence")]
+        assert rows[0]["evidence"]["owned_steps"] == ["loop.a", "loop.b"]
+    finally:
+        conn.close()
+
+
+def test_cost_counts_each_approved_run_once_across_canonical_and_legacy_steps(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "ROLE_EVALUATION_ENABLED", True)
+    conn = _connect(tmp_path)
+    try:
+        _task(conn)
+        _workflow(conn, "W", "T1")
+        _task(conn, "T2")
+        _workflow(conn, "W2", "T2")
+        _step(conn, "W2", "loop.a", "current", run_id="legacy")
+        _step(conn, "W", "loop.a", "current", run_id="stale")
+        _loop_slice(conn, "loop.a", run_id="stale", status="rejected")
+        _loop_slice(conn, "loop.b", run_id="shared")
+        _loop_slice(conn, "loop.c", run_id="shared")
+        for rid, tid, tokens in (("legacy", "T2", 20), ("stale", "T1", 1000),
+                                 ("shared", "T1", 30)):
+            _run(conn, rid, "current", tid)
+            _tokens(conn, rid, "current", tid, tokens)
+        _tokens(conn, "shared", "current", "T1", 10)
+        conn.commit()
+        row, = role_evaluation.evaluate_task(
+            conn, "T1", completion_key="done:1", terminal_status="done")
+        cost = next(d["evidence"] for d in row["breakdown"]["dimensions"]
+                    if d["dimension"] == "cost")
+        assert cost["samples"] == 2
+        assert cost["p50"] == 30
+    finally:
+        conn.close()
+
+
+def test_loop_header_connects_downstream_rework_without_becoming_a_scored_step(tmp_path):
+    conn = _connect(tmp_path)
+    try:
+        _task(conn, planner="planner")
+        _workflow(conn, "W", "T1", definition={"steps": [{"id": "review"}]})
+        _step(conn, "W", "review", "lead", kind="decision")
+        _step(conn, "W", "L", "lead")
+        _step(conn, "W", "summary", "writer", rework=1)
+        conn.execute("UPDATE workflow_steps SET slice_kind='loop_header', "
+                     "depends_on_json=? WHERE step_id='L'", (_json(["review"]),))
+        conn.execute("UPDATE workflow_steps SET depends_on_json=? WHERE step_id='summary'",
+                     (_json(["L"]),))
+        conn.commit()
+        facts = scope.episode_facts(conn, "T1", "lead")
+        assert facts["owned_steps"] == ["review"]
+        assert facts["policy_kind"] == scope.POLICY_EXECUTOR
+        assert [(s["step_id"], s["rework_count"]) for s in facts["downstream_steps"]] == [
+            ("summary", 1)]
+        planned = scope.role_scope(conn, "T1", "planner")["planner_evidence"]
+        assert [s["step_id"] for s in planned["workflow_steps"]] == ["review", "summary"]
     finally:
         conn.close()

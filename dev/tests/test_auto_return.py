@@ -25,17 +25,24 @@ def _seed(conn, tmp_path):
 
 
 def _running_step(conn, task_id: str, step_id: str, run_id: str,
-                  slice_key: str, role: str = "dev"):
+                  slice_key: str, role: str = "dev", *, canonical: bool = False):
     now = now_iso()
     wid = f"W-{task_id}"
     conn.execute(
         "INSERT INTO workflows (id,task_id,definition_json,status,created_at,updated_at) "
         "VALUES (?,?,'{}','running',?,?)", (wid, task_id, now, now))
-    conn.execute(
-        "INSERT INTO workflow_steps "
-        "(workflow_id,step_id,title,role_slug,status,cycle_key,run_id,updated_at) "
-        "VALUES (?,?,?,?,'running',?,?,?)",
-        (wid, step_id, step_id, role, slice_key, run_id, now))
+    if canonical:
+        conn.execute(
+            "INSERT INTO workflow_slices (id,workflow_id,slice_id,step_id,title,"
+            "role_slug,status,cycle_key,run_id,slice_kind,created_at,updated_at) "
+            "VALUES (?,?,?,'loop',?,?,'running',?,?,'loop_slice',?,?)",
+            (step_id, wid, step_id, step_id, role, slice_key, run_id, now, now))
+    else:
+        conn.execute(
+            "INSERT INTO workflow_steps "
+            "(workflow_id,step_id,title,role_slug,status,cycle_key,run_id,updated_at) "
+            "VALUES (?,?,?,?,'running',?,?,?)",
+            (wid, step_id, step_id, role, slice_key, run_id, now))
     conn.execute(
         "INSERT INTO runs (id,role_slug,task_id,status,step_id,workflow_id,cycle_key,"
         "started_at) VALUES (?,?,?,'suspended',?,?,?,?)",
@@ -70,10 +77,12 @@ def env(tmp_path, monkeypatch):
     conn.close()
 
 
-def test_dispatch_done_prepares_return_and_resolves_once(env):
+@pytest.mark.parametrize("canonical", [False, True])
+def test_dispatch_done_prepares_return_and_resolves_once(env, canonical):
     conn = env
-    source = tasks_service.create(conn, title="来源任务", assignee="qa")
-    _running_step(conn, source["id"], "A.scope", "R-original", "A")
+    source = tasks_service.create(
+        conn, title="来源任务", assignee="qa", assignees=["qa", "dev"] if canonical else None)
+    _running_step(conn, source["id"], "A.scope", "R-original", "A", canonical=canonical)
     result = dispatch.create_dispatch(
         conn, source_task_id=source["id"], target_role="dev",
         message="去处理另一个独立问题", requester="qa", source_slice_key="A")
@@ -129,11 +138,13 @@ def test_dispatch_done_does_not_return_when_original_submitted(env):
     assert tasks_service.get(conn, target_id)["dispatch_status"] == "no_return"
 
 
-def test_dispatch_no_return_wakes_publisher_step(env):
+@pytest.mark.parametrize("canonical", [False, True])
+def test_dispatch_no_return_wakes_publisher_step(env, canonical):
     """No resumable context: the result still wakes the publisher's live step."""
     conn = env
-    source = tasks_service.create(conn, title="来源任务", assignee="qa")
-    _running_step(conn, source["id"], "A.scope", "R-original", "A")
+    source = tasks_service.create(
+        conn, title="来源任务", assignee="qa", assignees=["qa", "dev"] if canonical else None)
+    _running_step(conn, source["id"], "A.scope", "R-original", "A", canonical=canonical)
     result = dispatch.create_dispatch(
         conn, source_task_id=source["id"], target_role="dev",
         message="独立问题", requester="qa", source_slice_key="A",
@@ -154,10 +165,11 @@ def test_dispatch_no_return_wakes_publisher_step(env):
     assert wake["status"] == "pending"
 
 
-def test_context_return_resumes_original_slice_once(env):
+@pytest.mark.parametrize("canonical", [False, True])
+def test_context_return_resumes_original_slice_once(env, canonical):
     conn = env
     task = tasks_service.create(conn, title="B 片继续工作", assignee="qa")
-    _running_step(conn, task["id"], "B.execute", "R-b", "B")
+    _running_step(conn, task["id"], "B.execute", "R-b", "B", canonical=canonical)
     # A 是临时切过去复核的 run，记录回切目标 B。
     now = now_iso()
     conn.execute(

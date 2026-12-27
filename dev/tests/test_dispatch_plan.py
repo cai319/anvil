@@ -728,7 +728,8 @@ def test_snapshot_keeps_prompt_order_and_canonical_dispatch_order(tmp_path, monk
         harness.close()
 
 
-def test_suspended_turn_keeps_one_role_slot_only_in_its_own_workflow(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mixed", [False, True])
+def test_suspended_turn_keeps_one_role_slot_only_in_its_own_workflow(tmp_path, monkeypatch, mixed):
     harness = ScenarioHarness(tmp_path, monkeypatch)
     try:
         task = harness.create_task("T-IDLE")
@@ -745,12 +746,250 @@ def test_suspended_turn_keeps_one_role_slot_only_in_its_own_workflow(tmp_path, m
             "VALUES ('idle-run','developer',?,?,'D1','suspended','idle')", (task, wid))
         conn.execute("UPDATE workflow_slices SET status='running',run_id='idle-run' "
                      "WHERE workflow_id=? AND slice_id='D1'", (wid,))
+        if mixed:
+            # A canonical row in another workflow must not mask a legacy-only owner here.
+            conn.execute("DELETE FROM workflow_slices WHERE workflow_id=? AND slice_id='D1'", (wid,))
+            conn.execute("UPDATE workflow_slices SET status='running' WHERE workflow_id=?", (other,))
         conn.commit()
         plan = dispatch_plan.build_plan(conn, wid)
         assert plan["resources"]["roles"]["developer"]["used"] == 1
         assert next(p for p in plan["pending"] if p["slice_id"] == "D2")["blocked_reason"] == "role_busy"
+        if mixed:
+            conn.execute("UPDATE workflow_slices SET status='pending' WHERE workflow_id=?", (other,))
         assert [p["slice_id"] for p in dispatch_plan.build_plan(conn, other)["dispatches"]] == ["D3"]
         _set_role_concurrency(conn, "developer", 2)
         assert [p["slice_id"] for p in dispatch_plan.build_plan(conn, wid)["dispatches"]] == ["D2"]
+    finally:
+        harness.close()
+
+
+def test_workflow_paused_before_write_lock_does_not_start_a_slice(tmp_path, monkeypatch):
+    harness = ScenarioHarness(tmp_path, monkeypatch)
+    try:
+        conn = harness.conn
+        wid = harness.create_workflow(harness.create_task(), {"steps": [
+            {"id": "S1", "title": "Build", "role": "developer"},
+        ]})["id"]
+        plan = dispatch_plan.build_plan(conn, wid)
+        assert [d["slice_id"] for d in plan["dispatches"]] == ["S1"]
+        conn.commit()
+        path = conn.execute("PRAGMA database_list").fetchone()[2]
+
+        def pause_before_begin(statement):
+            if statement == "BEGIN IMMEDIATE":
+                other = sqlite3.connect(path)
+                try:
+                    other.execute("UPDATE workflows SET status='paused' WHERE id=?", (wid,))
+                    other.commit()
+                finally:
+                    other.close()
+
+        conn.set_trace_callback(pause_before_begin)
+        try:
+            result = dispatch_plan.commit_plan(conn, plan, starter=harness.executor._starter_for(conn, wid))
+        finally:
+            conn.set_trace_callback(None)
+        assert conn.execute("SELECT status FROM workflows WHERE id=?", (wid,)).fetchone()[0] == "paused"
+        assert not conn.in_transaction
+        assert result["started"] == [] and result["skipped"] == ["S1"]
+        assert _statuses(conn, wid) == {"S1": "pending"}
+        assert not leases.for_workflow(conn, wid)
+        assert not conn.execute("SELECT 1 FROM runs WHERE workflow_id=?", (wid,)).fetchone()
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("mutation", ["role", "aba", "archive", "task_done", "wrong_workflow"])
+def test_dispatch_rejects_stale_plan_without_any_side_effects(tmp_path, monkeypatch, mutation):
+    harness = ScenarioHarness(tmp_path, monkeypatch)
+    try:
+        conn = harness.conn
+        tid = harness.create_task()
+        wid = harness.create_workflow(tid, {"steps": [
+            {"id": "S1", "title": "build", "role": "developer"},
+            {"id": "S2", "title": "parallel", "role": "tester"},
+        ]})["id"]
+        plan = dispatch_plan.build_plan(conn, wid)
+        assert len(plan["dispatches"]) == 2
+        conn.commit()
+        with sqlite3.connect(harness.db_path) as writer:
+            if mutation == "role":
+                writer.execute("UPDATE workflow_slices SET role_slug='tester' "
+                               "WHERE workflow_id=? AND slice_id='S1'", (wid,))
+            elif mutation == "aba":
+                for status in ("paused", "running"):
+                    writer.execute("UPDATE workflows SET status=? WHERE id=?", (status, wid))
+            elif mutation == "archive":
+                writer.execute("UPDATE tasks SET archived_at=updated_at WHERE id=?", (tid,))
+            elif mutation == "task_done":
+                writer.execute("UPDATE tasks SET status='done' WHERE id=?", (tid,))
+            else:
+                plan["_snapshot"]["workflow_id"] = "another-workflow"
+        calls = []
+        result = dispatch_plan.commit_plan(conn, plan, starter=lambda *a: calls.append(a))
+        assert not calls
+        assert not conn.in_transaction
+        assert not result["changed"] and not result["started"]
+        assert set(result["skipped"]) == {"S1", "S2"}
+        assert not leases.for_workflow(conn, wid)
+        assert not conn.execute("SELECT 1 FROM runs WHERE workflow_id=?", (wid,)).fetchone()
+        if mutation == "aba":
+            assert set(harness.advance(wid)["started"]) == {"S1", "S2"}
+    finally:
+        harness.close()
+
+
+def test_stale_plan_cannot_commit_or_discard_the_outer_write(tmp_path, monkeypatch):
+    harness = ScenarioHarness(tmp_path, monkeypatch)
+    try:
+        conn = harness.conn
+        wid = harness.create_workflow(harness.create_task(), {"steps": [
+            {"id": "S1", "title": "build", "role": "developer"},
+        ]})["id"]
+        plan = dispatch_plan.build_plan(conn, wid)
+        conn.commit()
+        conn.execute("UPDATE workflow_steps SET title='edited' WHERE workflow_id=?", (wid,))
+        result = dispatch_plan.commit_plan(
+            conn, plan, starter=harness.executor._starter_for(conn, wid), commit=False)
+        assert not result["started"] and conn.in_transaction
+        sql = "SELECT title FROM workflow_steps WHERE workflow_id=?"
+        assert conn.execute(sql, (wid,)).fetchone()[0] == "edited"
+        conn.rollback()
+        assert conn.execute(sql, (wid,)).fetchone()[0] == "build"
+    finally:
+        harness.close()
+
+
+def test_missing_schedule_marker_forces_fresh_plan_before_dispatch(tmp_path, monkeypatch):
+    harness = ScenarioHarness(tmp_path, monkeypatch)
+    try:
+        conn = harness.conn
+        wid = harness.create_workflow(harness.create_task(), {"steps": [
+            {"id": "S1", "title": "build", "role": "developer"},
+        ]})["id"]
+        conn.execute("DELETE FROM workflow_schedule WHERE workflow_id=?", (wid,))
+        conn.commit()
+        plan = dispatch_plan.build_plan(conn, wid)
+        conn.execute("UPDATE workflow_slices SET role_slug='tester' WHERE workflow_id=?", (wid,))
+        conn.commit()
+        result = dispatch_plan.commit_plan(
+            conn, plan, starter=harness.executor._starter_for(conn, wid))
+        assert not result["started"] and not conn.in_transaction
+        assert conn.execute("SELECT version FROM workflow_schedule WHERE workflow_id=?", (wid,)).fetchone()
+        assert harness.advance(wid)["started"] == ["S1"]
+        assert conn.execute("SELECT role_slug FROM runs WHERE workflow_id=?", (wid,)).fetchone()[0] == "tester"
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("other_role", ["developer", "tester"])
+def test_commit_checks_cross_workflow_capacity_without_blocking_free_roles(
+        tmp_path, monkeypatch, other_role):
+    harness = ScenarioHarness(tmp_path, monkeypatch)
+    try:
+        conn = harness.conn
+        a = harness.create_workflow(harness.create_task("T-A"), {"steps": [
+            {"id": "A", "title": "first", "role": "developer"}]})["id"]
+        b = harness.create_workflow(harness.create_task("T-B"), {"steps": [
+            {"id": "B", "title": "second", "role": other_role}]})["id"]
+        plans = [dispatch_plan.build_plan(conn, wid) for wid in (a, b)]
+        assert all(len(p["dispatches"]) == 1 for p in plans)
+        first = dispatch_plan.commit_plan(conn, plans[0], starter=harness.executor._starter_for(conn, a))
+        assert first["started"] == ["A"]
+        second = dispatch_plan.commit_plan(conn, plans[1], starter=harness.executor._starter_for(conn, b))
+        if other_role == "developer":
+            assert second["note"] == "stale_capacity"
+            assert second["skipped"] == ["B"] and not second["changed"]
+            assert not leases.for_workflow(conn, b)
+            assert not conn.execute("SELECT 1 FROM runs WHERE workflow_id=?", (b,)).fetchone()
+        else:
+            assert second["started"] == ["B"]
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("change", [
+    "freeze", "max_parallel_system", "max_parallel_runtime", "role_limit",
+    "disabled", "deleted", "runtime",
+])
+def test_commit_rejects_entire_batch_after_governance_change(tmp_path, monkeypatch, change):
+    harness = ScenarioHarness(tmp_path, monkeypatch)
+    try:
+        conn = harness.conn
+        _set_role_concurrency(conn, "developer", 2)
+        second_role = "developer"
+        if change == "max_parallel_runtime":
+            # Distinct roles consume slots from the same runtime.
+            second_role = "tester"
+            conn.execute(
+                "UPDATE roles SET definition_json=json_set(definition_json,'$.runtime',"
+                "(SELECT json_extract(definition_json,'$.runtime') FROM roles "
+                "WHERE slug='developer')) WHERE slug='tester'")
+            conn.commit()
+        wid = harness.create_workflow(harness.create_task(), {"steps": [
+            {"id": "D1", "title": "first", "role": "developer"},
+            {"id": "D2", "title": "second", "role": second_role},
+        ]})["id"]
+        plan = dispatch_plan.build_plan(conn, wid)
+        assert len(plan["dispatches"]) == 2
+        conn.commit()
+        with sqlite3.connect(harness.db_path) as writer:
+            if change == "disabled":
+                writer.execute("UPDATE roles SET enabled=0 WHERE slug='developer'")
+            elif change == "deleted":
+                writer.execute("DELETE FROM roles WHERE slug='developer'")
+            elif change in ("runtime", "role_limit"):
+                key, value = ("$.runtime", "other") if change == "runtime" else ("$.concurrency.max_parallel", 1)
+                writer.execute("UPDATE roles SET definition_json=json_set(definition_json,?,?) "
+                               "WHERE slug='developer'", (key, value))
+            else:
+                writer.execute("INSERT INTO settings(key,value,updated_at) VALUES (?,'1','2026-01-01') "
+                               "ON CONFLICT(key) DO UPDATE SET value='1'", (change,))
+        calls = []
+        counter = _QueryCounter(conn)
+        result = dispatch_plan.commit_plan(counter, plan, starter=lambda *args: calls.append(args))
+        assert not calls and result["note"] == "stale_capacity"
+        # One version check and at most four shared capacity reads per batch.
+        assert sum(q.startswith("SELECT") for q in counter.queries) <= 5
+        assert result["skipped"] == ["D1", "D2"] and not result["changed"]
+        assert not leases.for_workflow(conn, wid) and not conn.in_transaction
+        assert _statuses(conn, wid) == {"D1": "pending", "D2": "pending"}
+        if change == "freeze":
+            frozen = dispatch_plan.build_plan(conn, wid)
+            assert not frozen["dispatches"]
+            # A pure deferral may still publish its governance observation.
+            replay = dispatch_plan.commit_plan(conn, frozen)
+            assert replay.get("note") != "stale_capacity"
+            conn.execute("UPDATE settings SET value='0' WHERE key='freeze'")
+            conn.commit()
+            assert harness.advance(wid)["started"] == ["D1", "D2"]
+    finally:
+        harness.close()
+
+
+def test_commit_capacity_read_errors_fail_closed_and_keep_caller_transaction(tmp_path, monkeypatch):
+    class Unavailable(_QueryCounter):
+        def execute(self, sql, *args, **kwargs):
+            if "FROM settings" in sql:
+                raise sqlite3.OperationalError("cannot read settings")
+            return super().execute(sql, *args, **kwargs)
+
+    harness = ScenarioHarness(tmp_path, monkeypatch)
+    try:
+        conn = harness.conn
+        wid = harness.create_workflow(harness.create_task(), {"steps": [
+            {"id": "S", "title": "work", "role": "developer"}]})["id"]
+        plan = dispatch_plan.build_plan(conn, wid)
+        conn.execute("INSERT INTO settings(key,value,updated_at) VALUES ('freeze','1','2026-01-01') "
+                     "ON CONFLICT(key) DO UPDATE SET value='1'")
+        with pytest.raises(sqlite3.OperationalError, match="cannot read settings"):
+            dispatch_plan.commit_plan(Unavailable(conn), plan, commit=False)
+        for commit in (False, True):
+            result = dispatch_plan.commit_plan(conn, plan, commit=commit)
+            assert result["note"] == "stale_capacity" and conn.in_transaction
+        assert conn.execute("SELECT value FROM settings WHERE key='freeze'").fetchone()[0] == "1"
+        assert not leases.for_workflow(conn, wid)
+        conn.rollback()
+        assert harness.advance(wid)["started"] == ["S"]
     finally:
         harness.close()

@@ -136,7 +136,7 @@ def _credentials(row, *, owner=None, holder=None, run_id=None,
 
 
 def _load_active(conn: sqlite3.Connection, lease_id: str, *,
-                 operation: str, commit: bool) -> tuple[dict, bool]:
+                 operation: str, commit: bool) -> dict:
     """Load an active lease; persist expiry if its TTL already elapsed."""
     row = conn.execute("SELECT * FROM leases WHERE id=?", (lease_id,)).fetchone()
     if row is None or row["status"] != "active":
@@ -149,8 +149,13 @@ def _load_active(conn: sqlite3.Connection, lease_id: str, *,
                 f"lease_expired: {row['resource_type']} "
                 f"{row['resource_key']} lease expired")
         raise ConflictError(f"lease_not_active: {lease_id}")
-    expired = bool(row["expires_at"] and row["expires_at"] <= now_iso())
-    if expired:
+    _check_expiry(conn, row, commit=commit)
+    return dict(row)
+
+
+def _check_expiry(conn, row, *, commit: bool) -> None:
+    if row["expires_at"] and row["expires_at"] <= now_iso():
+        lease_id = row["id"]
         conn.execute(
             "UPDATE leases SET status='expired' WHERE id=? AND status='active'",
             (lease_id,))
@@ -163,7 +168,6 @@ def _load_active(conn: sqlite3.Connection, lease_id: str, *,
         raise ConflictError(
             f"lease_expired: {row['resource_type']} {row['resource_key']} "
             "lease expired")
-    return dict(row), expired
 
 
 def renew(conn: sqlite3.Connection, lease_id: str,
@@ -172,15 +176,31 @@ def renew(conn: sqlite3.Connection, lease_id: str,
           run_id: str | None = None, fence: int | None = None,
           fence_token: int | None = None,
           commit: bool = True) -> dict:
-    row, _ = _load_active(conn, lease_id, operation="renew_rejected",
-                          commit=commit)
+    row = _load_active(conn, lease_id, operation="renew_rejected",
+                       commit=commit)
     _credentials(row, owner=owner, holder=holder, run_id=run_id,
                  fence=fence, fence_token=fence_token)
+    _extend(conn, row, ttl_seconds, commit=commit)
+    return _row(conn.execute("SELECT * FROM leases WHERE id=?", (lease_id,)).fetchone()) or {}
+
+
+def renew_step_in_batch(conn: sqlite3.Connection, row: sqlite3.Row) -> None:
+    """The scheduler selected this active lease in its current write transaction."""
+    if not conn.in_transaction or row["status"] != "active":
+        raise ConflictError("lease_not_active")
+    _check_expiry(conn, row, commit=False)
+    _credentials(row, owner=row["owner"], run_id=row["step_run_id"], fence=row["fence_token"])
+    _extend(conn, row, None, commit=False)
+
+
+def _extend(conn, row, ttl_seconds, *, commit: bool) -> None:
+    lease_id = row["id"]
     now = now_iso()
     cur = conn.execute(
         "UPDATE leases SET renewed_at=?, expires_at=? "
-        "WHERE id=? AND status='active' AND fence=?",
-        (now, _expiry(_ttl(ttl_seconds)), lease_id, int(row["fence"])))
+        "WHERE id=? AND status='active' AND fence=? AND holder IS ? AND run_id IS ?",
+        (now, _expiry(_ttl(ttl_seconds)), lease_id, int(row["fence"]),
+         row["holder"], row["run_id"]))
     if not cur.rowcount:
         slo_metrics.note_lease(
             "renew_rejected", resource_type=row["resource_type"],
@@ -191,7 +211,6 @@ def renew(conn: sqlite3.Connection, lease_id: str,
     slo_metrics.note_lease(
         "renewed", resource_type=row["resource_type"],
         resource_key=row["resource_key"])
-    return _row(conn.execute("SELECT * FROM leases WHERE id=?", (lease_id,)).fetchone()) or {}
 
 
 def reconcile_after_stall(conn: sqlite3.Connection, lease_id: str,
@@ -321,8 +340,8 @@ def complete(conn: sqlite3.Connection, lease_id: str, *,
              fence_token: int | None = None,
              commit: bool = True) -> dict:
     """Mark an active lease completed after owner+fence validation."""
-    row, _ = _load_active(conn, lease_id, operation="complete_rejected",
-                          commit=commit)
+    row = _load_active(conn, lease_id, operation="complete_rejected",
+                       commit=commit)
     _credentials(row, owner=owner, holder=holder, run_id=run_id,
                  fence=fence, fence_token=fence_token)
     cur = conn.execute(

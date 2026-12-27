@@ -364,3 +364,172 @@ def test_assignee_fallback_packet_blocks_final_review_until_evidence(tmp_path):
         assert rework.readiness_blocker(conn, "T1", wf["id"]) is None
     finally:
         conn.close()
+
+
+@pytest.mark.parametrize("mode", ["legacy", "shadow", "plan"])
+def test_rework_never_spends_target_capacity_on_an_unrelated_slice(tmp_path, monkeypatch, mode):
+    from tests.runtime_model import ScenarioHarness
+    harness = ScenarioHarness(tmp_path, monkeypatch, config_overrides={
+        "SCHEDULER_DISPATCH_MODE": mode})
+    try:
+        tid = harness.create_task()
+        wid = harness.create_workflow(tid, {"steps": [
+            {"id": "other", "role": "developer", "title": "independent"},
+            {"id": "target", "role": "developer", "title": "fix"},
+        ]})["id"]
+        packet = {"workflow_id": wid, "task_id": tid, "packet_id": "rp",
+                  "target_slices": [{"slice_id": "target"}]}
+        result = rework.start_attempts(
+            harness.conn, packet, starter=harness.executor._starter_for(harness.conn, wid))
+        assert result["started"] == ["target"]
+        assert result["attempts"]["target"]
+        assert result["deferred"] == []
+        assert [r[0] for r in harness.conn.execute(
+            "SELECT step_id FROM runs WHERE workflow_id=?", (wid,))] == ["target"]
+        assert not rework.start_attempts(harness.conn, packet)["started"]
+        assert harness.conn.execute(
+            "SELECT count(*) FROM runs WHERE workflow_id=?", (wid,)).fetchone()[0] == 1
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("reason", ["stale_plan", "schedule_repaired"])
+def test_rework_dispatch_replans_with_packet_handoff(tmp_path, monkeypatch, reason):
+    import sqlite3
+    from contextlib import closing
+
+    from anvil.services import dispatch_plan
+
+    conn, wf = _seed(tmp_path, with_finding=False, with_deliverable=False)
+    commit_plan = dispatch_plan.commit_plan
+    notes = []
+
+    def race(db, plan, **kwargs):
+        # Change the graph once between planning and acquiring the writer.
+        monkeypatch.setattr(dispatch_plan, "commit_plan", commit_plan)
+        with closing(sqlite3.connect(tmp_path / "rework.db", timeout=1)) as writer, writer:
+            if reason == "stale_plan":
+                writer.execute("UPDATE workflow_slices SET title='edited' "
+                               "WHERE workflow_id=? AND slice_id='S2'", (wf["id"],))
+            else:
+                writer.execute("DELETE FROM workflow_schedule WHERE workflow_id=?", (wf["id"],))
+        result = commit_plan(db, plan, **kwargs)
+        notes.append(result.get("note"))
+        return result
+
+    try:
+        monkeypatch.setattr(dispatch_plan, "commit_plan", race)
+        tasks_service.review(conn, "T1", False, "human", feedback="重做实现", target_slice_id="S1")
+        assert notes == [reason]
+        packet = rework.list_packets(conn, task_id="T1")[0]
+        runs = conn.execute(
+            "SELECT id, origin, rework_packet_id, requested_session_mode FROM runs "
+            "WHERE workflow_id=? AND step_id='S1'", (wf["id"],)).fetchall()
+        assert len(runs) == 1
+        assert tuple(runs[0])[1:] == ("rework", packet["packet_id"], "fresh_with_handoff")
+        target = conn.execute(
+            "SELECT status, attempt_run_id FROM rework_packet_targets "
+            "WHERE packet_id=? AND slice_id='S1'", (packet["packet_id"],)).fetchone()
+        assert tuple(target) == ("dispatched", runs[0]["id"])
+    finally:
+        conn.close()
+
+
+def test_rework_dispatch_does_not_claim_another_run(tmp_path, monkeypatch):
+    from anvil.services import dispatch_plan, runs
+
+    conn, wf = _seed(tmp_path, with_finding=False, with_deliverable=False)
+    start_attempts = rework.start_attempts
+
+    def ordinary(role, task_id, prompt, step, commit=True):
+        return runs.create_run(conn, role, task_id, prompt=prompt, step_id=step["step_id"],
+                               workflow_id=wf["id"], origin="step", commit=commit)
+
+    def race(db, packet, **kwargs):
+        # The ordinary scheduler wins after the requeue transaction commits.
+        plan = dispatch_plan.build_plan(db, wf["id"])
+        assert dispatch_plan.commit_plan(db, plan, starter=ordinary)["started"] == ["S1"]
+        return start_attempts(db, packet, **kwargs)
+
+    try:
+        monkeypatch.setattr(rework, "start_attempts", race)
+        tasks_service.review(conn, "T1", False, "human", feedback="重做实现", target_slice_id="S1")
+        packet = rework.list_packets(conn, task_id="T1")[0]
+        assert [tuple(row) for row in conn.execute(
+            "SELECT origin, rework_packet_id FROM runs WHERE workflow_id=? AND step_id='S1'",
+            (wf["id"],))] == [("step", None)]
+        target = conn.execute(
+            "SELECT status, attempt_run_id FROM rework_packet_targets "
+            "WHERE packet_id=? AND slice_id='S1'", (packet["packet_id"],)).fetchone()
+        assert tuple(target) == ("pending", None)
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("mode", ["plan", "shadow", "legacy"])
+def test_deferred_attempt_keeps_handoff_on_later_scheduler_tick(tmp_path, monkeypatch, mode):
+    from anvil import config
+    from anvil.scheduler import Scheduler
+    monkeypatch.setattr(config, "SCHEDULER_DISPATCH_MODE", mode)
+    conn, wf = _seed(tmp_path, with_finding=False, with_deliverable=False)
+    try:
+        # Crash boundary after the durable requeue, before immediate dispatch.
+        with monkeypatch.context() as patch:
+            patch.setattr(rework, "start_attempts", lambda *a, **kw: {
+                "started": [], "deferred": ["S1"], "attempts": {"S1": None}})
+            tasks_service.review(conn, "T1", False, "human", feedback="补验", target_slice_id="S1")
+        packet = rework.list_packets(conn, task_id="T1")[0]
+        scheduler = Scheduler(str(tmp_path / "rework.db"), None, daemon=None)
+        scheduler._advance_workflows(conn)
+        scheduler._advance_workflows(conn)
+        assert [tuple(r) for r in conn.execute(
+            "SELECT r.origin,r.requested_session_mode,t.status,t.packet_id "
+            "FROM runs r JOIN rework_packet_targets t ON t.attempt_run_id=r.id "
+            "AND t.packet_id=r.rework_packet_id WHERE r.workflow_id=? AND r.step_id='S1'",
+            (wf["id"],))] == [("rework", "fresh_with_handoff", "dispatched", packet["packet_id"])]
+    finally:
+        conn.close()
+
+
+def test_rework_does_not_commit_caller_and_rolls_back_with_caller(tmp_path):
+    conn, wf = _seed(tmp_path, with_finding=False, with_deliverable=False)
+    try:
+        conn.execute("UPDATE tasks SET status='in_progress' WHERE id='T1'")
+        task = dict(conn.execute("SELECT * FROM tasks WHERE id='T1'").fetchone())
+        rework.create_and_start(conn, task, feedback="修正", reviewer="human",
+                                target_slice_id="S1", commit=False)
+        assert conn.execute("SELECT count(*) FROM runs WHERE origin='rework'").fetchone()[0] == 1
+        conn.rollback()
+        assert conn.execute("SELECT status FROM tasks WHERE id='T1'").fetchone()[0] == "in_review"
+        for table in ("rework_packets", "rework_packet_targets", "runs"):
+            assert conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_rework_audit_failure_rolls_back_run_and_releases_writer(tmp_path, monkeypatch):
+    from anvil.services import ledger
+
+    conn, wf = _seed(tmp_path, with_finding=False, with_deliverable=False)
+    emit = ledger.emit_audit
+    def fail(*args, **kwargs):
+        if kwargs.get("action") == "rework.attempts_started":
+            raise RuntimeError("audit unavailable")
+        return emit(*args, **kwargs)
+    try:
+        conn.execute("UPDATE tasks SET status='in_progress' WHERE id='T1'")
+        task = dict(conn.execute("SELECT * FROM tasks WHERE id='T1'").fetchone())
+        packet = rework.create_and_start(
+            conn, task, feedback="修正", reviewer="human", target_slice_id="S1",
+            start=False, commit=True)["packet"]
+        monkeypatch.setattr(ledger, "emit_audit", fail)
+        with pytest.raises(RuntimeError, match="audit unavailable"):
+            rework.start_attempts(conn, packet)
+        assert not conn.in_transaction
+        assert conn.execute("SELECT count(*) FROM runs").fetchone()[0] == 0
+        assert tuple(conn.execute(
+            "SELECT status,attempt_run_id FROM rework_packet_targets").fetchone()) == ("pending", None)
+        monkeypatch.setattr(ledger, "emit_audit", emit)
+        assert rework.start_attempts(conn, packet)["started"] == ["S1"]
+    finally:
+        conn.close()

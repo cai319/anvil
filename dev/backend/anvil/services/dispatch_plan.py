@@ -30,6 +30,7 @@ import contextvars
 import inspect
 import json
 import sqlite3
+from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
 
@@ -290,18 +291,24 @@ def _step_to_unit(step: Mapping, index: int) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def _table_rows(conn: sqlite3.Connection, sql: str, params: tuple = ()
-                ) -> list[dict]:
+def _table_rows(conn: sqlite3.Connection, sql: str, params: tuple = (), *,
+                strict: bool = False) -> list[dict]:
     try:
         return [dict(row) for row in conn.execute(sql, params).fetchall()]
     except sqlite3.OperationalError:
+        if strict:
+            raise
         return []
 
 
-def _load_roles(conn: sqlite3.Connection) -> dict[str, dict]:
+def _load_capacity_inputs(conn: sqlite3.Connection, *, strict: bool) -> dict:
+    # Read-only previews tolerate older databases. Commit must never mistake
+    # an unreadable pool for an empty one, or a failed freeze read for "off".
+    def rows(sql: str, params: tuple = ()) -> list[dict]:
+        return _table_rows(conn, sql, params, strict=strict)
+
     roles: dict[str, dict] = {}
-    for row in _table_rows(
-            conn, "SELECT slug, definition_json, enabled FROM roles"):
+    for row in rows("SELECT slug, definition_json, enabled FROM roles"):
         definition = _as_dict(row.get("definition_json"))
         runtime = definition.get("runtime")
         runtime_id = (runtime.get("id") if isinstance(runtime, dict)
@@ -320,43 +327,37 @@ def _load_roles(conn: sqlite3.Connection) -> dict[str, dict]:
             # #467 user story 9: same-role capacity defaults to 1.
             "capacity": limit,
         }
-    return roles
-
-
-def _load_settings(conn: sqlite3.Connection) -> dict[str, str]:
     keys = (
         "freeze", "max_parallel_system", "max_parallel_runtime",
         "closeout_reserve_role", "closeout_reserve_runtime",
         "daily_token_budget",
     )
     marks = ",".join("?" for _ in keys)
-    rows = _table_rows(
-        conn,
+    settings = rows(
         f"SELECT key, value FROM settings WHERE key IN ({marks})", keys)
-    return {str(row["key"]): str(row["value"] or "") for row in rows}
 
-
-def _load_active_runs(conn: sqlite3.Connection) -> list[dict]:
     statuses = run_status.EXECUTING_RUN_STATUSES
     marks = ",".join("?" for _ in statuses)
-    return _table_rows(
-        conn,
+    active_runs = rows(
         "SELECT id, role_slug, task_id, workflow_id, step_id, status, "
         "run_kind, started_at FROM runs "
         f"WHERE status IN ({marks}) ORDER BY started_at, id", statuses)
 
-
-def _load_active_slices(conn: sqlite3.Connection) -> list[dict]:
-    rows = _table_rows(
-        conn,
+    # Resolve fallback per Slice, never for the entire database at once.
+    active_slices = rows(
         "SELECT workflow_id, slice_id, run_id, role_slug, status "
-        "FROM workflow_slices WHERE status IN ('running','submitted')")
-    if rows:
-        return rows
-    return _table_rows(
-        conn,
+        "FROM workflow_slices WHERE status IN ('running','submitted') "
+        "UNION ALL "
         "SELECT workflow_id, step_id AS slice_id, run_id, role_slug, status "
-        "FROM workflow_steps WHERE status IN ('running','submitted')")
+        "FROM workflow_steps s WHERE status IN ('running','submitted') "
+        "AND NOT EXISTS (SELECT 1 FROM workflow_slices c "
+        "                WHERE c.workflow_id=s.workflow_id AND c.slice_id=s.step_id)")
+    return {
+        "roles": roles,
+        "settings": {str(r["key"]): str(r["value"] or "") for r in settings},
+        "active_runs": active_runs,
+        "active_slices": active_slices,
+    }
 
 
 def _load_task_history(conn: sqlite3.Connection, task_id: str
@@ -525,10 +526,13 @@ def load_snapshot(conn: sqlite3.Connection, wid: str, *,
     else:
         now_dt = now
     wf_row = conn.execute(
-        "SELECT * FROM workflows WHERE id=?", (wid,)).fetchone()
+        "SELECT w.*, s.version AS _schedule_version FROM workflows w "
+        "LEFT JOIN workflow_schedule s ON s.workflow_id=w.id WHERE w.id=?",
+        (wid,)).fetchone()
     if wf_row is None:
         raise LookupError(f"workflow not found: {wid}")
     wf = dict(wf_row)
+    schedule_version = wf.pop("_schedule_version")
     task_id = str(wf.get("task_id") or "")
     task_row = None
     if task_id:
@@ -581,10 +585,8 @@ def load_snapshot(conn: sqlite3.Connection, wid: str, *,
     wf_payload["steps"] = parsed_steps
 
     tasks_history = _load_task_history(conn, task_id) if task_id else {}
-    roles = _load_roles(conn)
-    settings = _load_settings(conn)
-    active_runs = _load_active_runs(conn)
-    active_slices = _load_active_slices(conn)
+    capacity_inputs = _load_capacity_inputs(conn, strict=False)
+    roles = capacity_inputs["roles"]
     try:
         from . import dispatch_policy
         circuit_resets = dispatch_policy.load_circuit_resets(conn)
@@ -606,6 +608,7 @@ def load_snapshot(conn: sqlite3.Connection, wid: str, *,
         "workflow_id": wid,
         "workflow": wf_payload,
         "workflow_row": wf,
+        "schedule_version": schedule_version,
         "task": task,
         "steps_by_id": steps_by_id,
         "step_rows": step_rows,
@@ -614,10 +617,7 @@ def load_snapshot(conn: sqlite3.Connection, wid: str, *,
         "cycle_order": _cycle_order_from_rows(cycle_rows, slice_rows),
         "units": units,
         "graph": graph,
-        "roles": roles,
-        "settings": settings,
-        "active_runs": active_runs,
-        "active_slices": active_slices,
+        **capacity_inputs,
         "task_history": tasks_history,
         "runtime_history": runtime_history,
         "circuit_resets": circuit_resets,
@@ -747,6 +747,37 @@ def _role_capacity(roles: Mapping[str, dict], role: str) -> int:
 
 def _runtime_id(roles: Mapping[str, dict], role: str) -> str | None:
     return (roles.get(role) or {}).get("runtime_id")
+
+
+def _capacity_available(conn: sqlite3.Connection, snap: Mapping,
+                        actions: list[dict]) -> bool:
+    """Recheck all planned starts together under the commit writer lock."""
+    requested = Counter(str(a.get("role_slug") or "") for a in actions
+                        if a.get("kind") == ACTION_DISPATCH)
+    if not requested:
+        return True
+    # The workflow version cannot detect another workflow taking a slot.
+    capacity = _build_capacity({
+        "workflow_id": snap["workflow_id"],
+        **_load_capacity_inputs(conn, strict=True),
+    })
+    limits, roles = capacity["limits"], capacity["roles"]
+    system_used = len(capacity["system_tokens"])
+    if limits["freeze"] or system_used + sum(requested.values()) > limits["system"]:
+        return False
+    runtimes: Counter[str] = Counter()
+    for role, count in requested.items():
+        runtime = _runtime_id(roles, role)
+        role_used = len(capacity["role_tokens"].get(role, {}))
+        if (not role or (role in snap["roles"] and role not in roles)
+                or not roles.get(role, {}).get("enabled", True)
+                or runtime != _runtime_id(snap["roles"], role)
+                or role_used + count > _role_capacity(roles, role)):
+            return False
+        if runtime:
+            runtimes[runtime] += count
+    return all(len(capacity["runtime_tokens"].get(rid, {})) + count <= limits["runtime"]
+               for rid, count in runtimes.items())
 
 
 def _denial_payload(*, work_class: str, pool: str, pool_name: str,
@@ -1567,16 +1598,6 @@ def commit_plan(conn: sqlite3.Connection, plan: Mapping, *,
     if any action fails, all writes from this plan roll back together.
     """
     wid = str(plan.get("workflow_id") or "")
-    wf_row = conn.execute(
-        "SELECT status FROM workflows WHERE id=?", (wid,)).fetchone()
-    if wf_row is None or str(wf_row["status"] or "") != "running":
-        return {
-            "started": [], "waiting_human": [], "failed": [],
-            "deferred": [], "skipped": [
-                str(action.get("slice_id") or "")
-                for action in (plan.get("actions") or [])],
-            "changed": False, "note": "workflow_not_running",
-        }
     snap = plan.get("_snapshot") or {}
     wf = snap.get("workflow") or {
         "id": wid, "task_id": plan.get("task_id"),
@@ -1613,7 +1634,47 @@ def commit_plan(conn: sqlite3.Connection, plan: Mapping, *,
         raise
     token = _PLAN_COMMIT_DEPTH.set(_PLAN_COMMIT_DEPTH.get() + 1)
     try:
+        if not snap:
+            raise ConflictError("dispatch requires a plan snapshot")
+        # A pending Slice alone cannot prove its dependencies or owner stayed
+        # unchanged while waiting for the writer. Check the whole plan once.
+        current = conn.execute(
+            "SELECT w.status, w.task_id, t.status AS task_status, t.archived_at, "
+            "s.version FROM workflows w JOIN tasks t ON t.id=w.task_id "
+            "LEFT JOIN workflow_schedule s ON s.workflow_id=w.id WHERE w.id=?",
+            (wid,)).fetchone()
         actions = list(plan.get("actions") or [])
+        note = None
+        if not current or current["status"] != "running":
+            note = "workflow_not_running"
+        elif (current["archived_at"] is not None
+              or current["task_status"] in ("done", "closed", "in_review")):
+            note = "task_inactive"
+        elif current["version"] is None:
+            # A lost marker must not make two unversioned graphs compare
+            # equal. Repair only the marker, then replan on the next tick.
+            conn.execute("INSERT INTO workflow_schedule(workflow_id, version) "
+                         "VALUES (?,randomblob(16))", (wid,))
+            note = "schedule_repaired"
+        elif (wid != snap["workflow_id"] or current["task_id"] != wf["task_id"]
+              or current["version"] != snap.get("schedule_version")):
+            note = "stale_plan"
+        elif not _capacity_available(conn, snap, actions):
+            note = "stale_capacity"
+        if note:
+            conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+            if started_tx:
+                if note == "schedule_repaired" and commit:
+                    conn.commit()
+                elif note != "schedule_repaired":
+                    conn.rollback()
+            return {
+                "started": [], "waiting_human": [], "failed": [],
+                "deferred": [], "skipped": [
+                    str(action.get("slice_id") or "")
+                    for action in actions],
+                "changed": False, "note": note,
+            }
         # Collect deferred events/audits separately so they execute even when
         # no Slice starts (e.g. provider circuit / freeze observations).
         from . import reviews, step_failure, durable_recovery, step_recovery

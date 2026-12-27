@@ -75,25 +75,6 @@ def _resolve_mention_payload(payload: dict,
     return _enrich_mention_payload(payload, clarification_status)
 
 
-def _delivery_states_by_activity(
-        conn: sqlite3.Connection, tid: str) -> dict[int, dict[str, str]]:
-    """每收件人投递状态（读模型），按 activity 分组、一次查询取回。
-
-    会话卡片用它显示未送达标记；历史数据没有 delivery 行时返回空映射，
-    前端因此保持旧渲染、不自行推断状态。
-    """
-    rows = conn.execute(
-        "SELECT d.activity_id, d.role_slug, d.state "
-        "FROM mention_deliveries d JOIN activities a ON a.id=d.activity_id "
-        "WHERE a.task_id=? AND a.kind='mention'", (tid,)
-    ).fetchall()
-    grouped: dict[int, dict[str, str]] = {}
-    for row in rows:
-        grouped.setdefault(int(row["activity_id"]), {})[
-            str(row["role_slug"])] = str(row["state"])
-    return grouped
-
-
 def _parse_reply_to(raw_parent) -> int | None:
     try:
         return int(str(raw_parent).strip()) if raw_parent is not None else None
@@ -184,15 +165,6 @@ def _mention_thread_index_for(
     return index
 
 
-def _mention_thread_index(conn: sqlite3.Connection, tid: str) -> dict[int, dict]:
-    """Resolve every mention's thread link (compatibility/read helper)."""
-    rows = conn.execute(
-        "SELECT id, payload_json FROM activities "
-        "WHERE task_id=? AND kind='mention'", (tid,)).fetchall()
-    payloads = {int(r["id"]): jloads(r["payload_json"], {}) for r in rows}
-    return _mention_thread_index_for(conn, tid, payloads)
-
-
 def _mention_delivery_read_model(
         conn: sqlite3.Connection, mention_ids: list[int]
 ) -> tuple[dict[int, dict[str, str]], dict[int, str]]:
@@ -227,6 +199,12 @@ def _mention_delivery_read_model(
 # The public event key remains ``activity-<id>`` / ``audit-<id>`` for UI
 # anchors and deep links.
 _TIMELINE_ID_WIDTH = 12
+_TIMELINE_ACTIVITY_SQL = (
+    "SELECT 'activity' AS src, id, role_slug, task_id, run_id, kind, "
+    "payload_json, created_at, event_id, workflow_id, step_id, cycle_key, "
+    "execution_no, printf('activity-%012d', id) AS sort_key "
+    "FROM activities WHERE task_id=?"
+)
 _TIMELINE_UNION_SQL = (
     "SELECT 'audit' AS src, id, role_slug, task_id, NULL AS run_id, "
     "action AS kind, payload_json, created_at, NULL AS event_id, "
@@ -236,10 +214,7 @@ _TIMELINE_UNION_SQL = (
     "FROM audit WHERE task_id=? AND action!='dispatch.decision' "
     "AND action NOT LIKE 'human_todo.%' "
     "UNION ALL "
-    "SELECT 'activity' AS src, id, role_slug, task_id, run_id, kind, "
-    "payload_json, created_at, event_id, workflow_id, step_id, cycle_key, "
-    "execution_no, printf('activity-%012d', id) AS sort_key "
-    "FROM activities WHERE task_id=?"
+    + _TIMELINE_ACTIVITY_SQL
 )
 
 
@@ -362,6 +337,59 @@ def _resolve_after_cursor(conn: sqlite3.Connection, tid: str,
     return str(row["created_at"]), key, False
 
 
+def _replacement_ids(rows) -> set[int]:
+    """Only persisted edit/withdraw audits on this page may name old rows."""
+    ids = set()
+    for row in rows:
+        if row["src"] != "audit" or row["kind"] not in ("mention.edit", "mention.withdraw"):
+            continue
+        payload = jloads(row["payload_json"], {})
+        if not isinstance(payload, dict):
+            continue
+        raw = str(payload.get("mention_id"))
+        if len(raw) <= 19 and raw.isascii() and raw.isdecimal() and 0 < int(raw) < 2**63:
+            ids.add(int(raw))
+    ids.difference_update(r["id"] for r in rows if r["src"] == "activity")
+    return ids
+
+
+def _delta_page(conn: sqlite3.Connection, tid: str, sql: str, params: tuple,
+                size: int) -> dict:
+    rows = conn.execute(sql, params).fetchall()
+    ids = _replacement_ids(rows[:size])
+    # The usual unchanged poll pays no extra SQL. Only on a mutation, pin a
+    # snapshot and re-read the page so its audits, originals and lifecycle
+    # evidence cannot straddle a concurrent edit. Respect an outer transaction.
+    own_snapshot = bool(ids) and not conn.in_transaction
+    if own_snapshot:
+        conn.execute("BEGIN")
+    try:
+        if own_snapshot:
+            rows = conn.execute(sql, params).fetchall()
+            ids = _replacement_ids(rows[:size])
+        page = rows[:size]
+        extra = []
+        if ids:
+            extra = conn.execute(
+                _TIMELINE_ACTIVITY_SQL + " AND kind='mention' "
+                f"AND id IN ({','.join('?' * len(ids))}) ORDER BY id",
+                (tid, *sorted(ids))).fetchall()
+        rendered = _timeline_entries(conn, tid, page + extra)
+        more = len(rows) > size
+        result = {
+            "items": rendered[:len(page)],
+            "next_cursor": (_encode_timeline_cursor(
+                str(page[-1]["created_at"]), str(page[-1]["sort_key"])) if more else None),
+            "has_more": more,
+        }
+        if extra:
+            result["replacements"] = rendered[len(page):]
+        return result
+    finally:
+        if own_snapshot:
+            conn.rollback()
+
+
 def timeline_page(conn: sqlite3.Connection, tid: str, *,
                   limit: int = 50,
                   cursor: str | None = None,
@@ -394,24 +422,10 @@ def timeline_page(conn: sqlite3.Connection, tid: str, *,
             # duplicates by key, so nothing is missed.
             where_sql = (
                 "(created_at > ? OR (created_at = ? AND sort_key <> ?))")
-        rows = conn.execute(
-            f"SELECT * FROM ({_TIMELINE_UNION_SQL}) "
-            f"WHERE {where_sql} "
-            "ORDER BY created_at ASC, sort_key ASC LIMIT ?",
-            (tid, tid, after_ts, after_ts, after_key, size + 1)).fetchall()
-        has_more = len(rows) > size
-        page_rows = list(rows[:size])
-        items = _timeline_entries(conn, tid, page_rows)
-        next_cursor = None
-        if has_more and page_rows:
-            newest = page_rows[-1]
-            next_cursor = _encode_timeline_cursor(
-                str(newest["created_at"]), str(newest["sort_key"]))
-        return {
-            "items": items,
-            "next_cursor": next_cursor,
-            "has_more": has_more,
-        }
+        return _delta_page(
+            conn, tid, f"SELECT * FROM ({_TIMELINE_UNION_SQL}) "
+            f"WHERE {where_sql} ORDER BY created_at ASC, sort_key ASC LIMIT ?",
+            (tid, tid, after_ts, after_ts, after_key, size + 1), size)
     cursor_ts: str | None = None
     cursor_key: str | None = None
     if cursor is not None:
