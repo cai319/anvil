@@ -728,7 +728,8 @@ def test_snapshot_keeps_prompt_order_and_canonical_dispatch_order(tmp_path, monk
         harness.close()
 
 
-def test_suspended_turn_keeps_one_role_slot_only_in_its_own_workflow(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mixed", [False, True])
+def test_suspended_turn_keeps_one_role_slot_only_in_its_own_workflow(tmp_path, monkeypatch, mixed):
     harness = ScenarioHarness(tmp_path, monkeypatch)
     try:
         task = harness.create_task("T-IDLE")
@@ -745,12 +746,54 @@ def test_suspended_turn_keeps_one_role_slot_only_in_its_own_workflow(tmp_path, m
             "VALUES ('idle-run','developer',?,?,'D1','suspended','idle')", (task, wid))
         conn.execute("UPDATE workflow_slices SET status='running',run_id='idle-run' "
                      "WHERE workflow_id=? AND slice_id='D1'", (wid,))
+        if mixed:
+            # A canonical row in another workflow must not mask a legacy-only owner here.
+            conn.execute("DELETE FROM workflow_slices WHERE workflow_id=? AND slice_id='D1'", (wid,))
+            conn.execute("UPDATE workflow_slices SET status='running' WHERE workflow_id=?", (other,))
         conn.commit()
         plan = dispatch_plan.build_plan(conn, wid)
         assert plan["resources"]["roles"]["developer"]["used"] == 1
         assert next(p for p in plan["pending"] if p["slice_id"] == "D2")["blocked_reason"] == "role_busy"
+        if mixed:
+            conn.execute("UPDATE workflow_slices SET status='pending' WHERE workflow_id=?", (other,))
         assert [p["slice_id"] for p in dispatch_plan.build_plan(conn, other)["dispatches"]] == ["D3"]
         _set_role_concurrency(conn, "developer", 2)
         assert [p["slice_id"] for p in dispatch_plan.build_plan(conn, wid)["dispatches"]] == ["D2"]
+    finally:
+        harness.close()
+
+
+def test_workflow_paused_before_write_lock_does_not_start_a_slice(tmp_path, monkeypatch):
+    harness = ScenarioHarness(tmp_path, monkeypatch)
+    try:
+        conn = harness.conn
+        wid = harness.create_workflow(harness.create_task(), {"steps": [
+            {"id": "S1", "title": "Build", "role": "developer"},
+        ]})["id"]
+        plan = dispatch_plan.build_plan(conn, wid)
+        assert [d["slice_id"] for d in plan["dispatches"]] == ["S1"]
+        conn.commit()
+        path = conn.execute("PRAGMA database_list").fetchone()[2]
+
+        def pause_before_begin(statement):
+            if statement == "BEGIN IMMEDIATE":
+                other = sqlite3.connect(path)
+                try:
+                    other.execute("UPDATE workflows SET status='paused' WHERE id=?", (wid,))
+                    other.commit()
+                finally:
+                    other.close()
+
+        conn.set_trace_callback(pause_before_begin)
+        try:
+            result = dispatch_plan.commit_plan(conn, plan, starter=harness.executor._starter_for(conn, wid))
+        finally:
+            conn.set_trace_callback(None)
+        assert conn.execute("SELECT status FROM workflows WHERE id=?", (wid,)).fetchone()[0] == "paused"
+        assert not conn.in_transaction
+        assert result["started"] == [] and result["skipped"] == ["S1"]
+        assert _statuses(conn, wid) == {"S1": "pending"}
+        assert not leases.for_workflow(conn, wid)
+        assert not conn.execute("SELECT 1 FROM runs WHERE workflow_id=?", (wid,)).fetchone()
     finally:
         harness.close()

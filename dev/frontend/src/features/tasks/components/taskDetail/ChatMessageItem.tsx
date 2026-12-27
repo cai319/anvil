@@ -254,7 +254,8 @@ export function ChatMessageItem({
           />
         )}
         {d.mention === "human" && replyRequired && !decisionCard
-          && !view.questionCard && !systemLabel && role !== "human"
+          && !view.questionCard && !questionTerminal && !systemLabel && role !== "human"
+          && (!d.mentionState || d.mentionState === "live")
           && !hasHumanReplyAfter(model.timeline, ev.key, role) && (
           <HumanReplyBox taskId={model.id} target={role}
             requestId={d.requestId}

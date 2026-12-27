@@ -41,9 +41,7 @@ export interface ChatMessageView {
   systemAlert: Extract<SystemNotice, { kind: "delegation_blocked" }> | null;
 }
 
-/**
- * 与收件箱同一口径：该 @human 之后出现 human 的评论/定向 mention 即视为已处理。
- */
+/** An incremental page may contain the settlement before the original row is refreshed. */
 export function hasHumanReplyAfter(
   timeline: readonly TimelineEvent[],
   key: string,
@@ -51,14 +49,26 @@ export function hasHumanReplyAfter(
 ): boolean {
   const index = timeline.findIndex((ev) => ev.key === key);
   if (index === -1) return false;
-  return timeline.slice(index + 1).some((ev) => {
-    if (ev.role !== "human") return false;
-    if (ev.kind === "comment") return true;
-    if (ev.kind !== "mention") return false;
-    const payload = ev.payload as Record<string, unknown>;
-    return String(payload.target ?? "") === sender
-      || Boolean(payload.reply_to);
-  });
+  const original = timeline[index].payload;
+  const requestId = original.request_id;
+  const legacy = !requestId && !original.mention_state;
+  for (let i = index + 1; i < timeline.length; i++) {
+    const ev = timeline[i];
+    if (ev.role !== "human") continue;
+    if (legacy && ev.kind === "comment") return true;
+    if (ev.kind !== "mention") continue;
+    const { target, request_id, reply_to } = ev.payload;
+    if (requestId) {
+      // A thread parent or common sender alone does not settle a delivery.
+      if (request_id === requestId && target === sender) return true;
+      continue;
+    }
+    const parent = ev.reply_to ?? reply_to;
+    if (parent != null && parent !== "") {
+      if ("activity-" + parent === key) return true;
+    } else if (legacy && target === sender) return true;
+  }
+  return false;
 }
 
 /**

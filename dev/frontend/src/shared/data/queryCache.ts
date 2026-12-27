@@ -24,7 +24,8 @@ interface CacheEntry {
 
 interface InflightEntry {
   promise: Promise<unknown>;
-  signal?: AbortSignal;
+  controller: AbortController;
+  readers: number;
 }
 
 const entries = new Map<QueryKey, CacheEntry>();
@@ -294,6 +295,24 @@ export interface FetchOptions {
   signal?: AbortSignal;
 }
 
+/** The cache owns the transport. Each caller can only cancel its own read. */
+function subscribe<T>(entry: InflightEntry, signal?: AbortSignal): Promise<T> {
+  entry.readers++;
+  const response = entry.promise as Promise<T>;
+  if (!signal) return response;
+  return new Promise<T>((resolve, reject) => {
+    const leave = () => {
+      // The last reader follows the transport result, including a late value
+      // from a non-cancellable adapter. Such a value may never enter the cache.
+      if (--entry.readers === 0) entry.controller.abort(signal.reason);
+      else reject(signal.reason);
+    };
+    if (signal.aborted) leave();
+    else signal.addEventListener("abort", leave, { once: true });
+    response.finally(() => signal.removeEventListener("abort", leave)).then(resolve, reject);
+  });
+}
+
 /**
  * Get a value, reusing the cache when fresh and deduping concurrent readers.
  * A response that was invalidated while in flight is returned to its callers
@@ -301,12 +320,13 @@ export interface FetchOptions {
  */
 export function queryFetch<T>(
   key: QueryKey,
-  fetcher: () => Promise<T>,
+  fetcher: (signal: AbortSignal) => Promise<T>,
   options: FetchOptions = {},
 ): Promise<T> {
+  if (options.signal?.aborted) return Promise.reject(options.signal.reason);
   if (!cacheEnabled) {
     stats.network += 1;
-    return fetcher();
+    return fetcher(options.signal ?? new AbortController().signal);
   }
   const now = Date.now();
   const cached = entries.get(key);
@@ -316,22 +336,23 @@ export function queryFetch<T>(
   }
 
   const running = inflight.get(key);
-  if (running && !running.signal?.aborted) {
+  if (running && !running.controller.signal.aborted) {
     stats.deduped += 1;
-    return running.promise as Promise<T>;
+    return subscribe<T>(running, options.signal);
   }
 
   stats.network += 1;
   const record: InflightEntry = {
     promise: Promise.resolve(),
-    signal: options.signal,
+    controller: new AbortController(),
+    readers: 0,
   };
-  record.promise = fetcher().then(
+  record.promise = fetcher(record.controller.signal).then(
     (value) => {
       // Invalidation, reset or replacement revokes this request's right to write.
       if (inflight.get(key) !== record) return value;
       inflight.delete(key);
-      if (!record.signal?.aborted) entries.set(key, { value, updatedAt: Date.now() });
+      if (!record.controller.signal.aborted) entries.set(key, { value, updatedAt: Date.now() });
       return value;
     },
     (error: unknown) => {
@@ -341,7 +362,7 @@ export function queryFetch<T>(
     },
   );
   inflight.set(key, record);
-  return record.promise as Promise<T>;
+  return subscribe<T>(record, options.signal);
 }
 
 /** Invalidate everything a successful mutation can affect. */

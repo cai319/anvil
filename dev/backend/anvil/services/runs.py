@@ -22,7 +22,7 @@ from ..public_contract import strip_deprecated_cycle_fields
 from ..util import (ConflictError, decode_text_file, jdumps, jloads, new_id,
                     now_iso, now_utc, parse_utc, safe_repo_segment,
                     validate_repo_name)
-from . import context_window_policy
+from . import canonical_steps, context_window_policy
 from . import ledger
 from . import roles as roles_service
 from . import task_paths
@@ -410,8 +410,8 @@ def session_target(conn: sqlite3.Connection, run_id: str | None) -> dict | None:
         "r.context_reset_count, r.context_rotation_count, "
         "EXISTS(SELECT 1 FROM decision_requests d WHERE d.workflow_id=r.workflow_id "
         "AND d.slice_id=r.step_id AND d.state='pending') AS decision_pending, "
-        "s.status AS step_status, s.run_id AS owner FROM runs r "
-        "LEFT JOIN workflow_steps s ON s.workflow_id=r.workflow_id AND s.step_id=r.step_id "
+        "COALESCE(c.status,s.status) AS step_status, COALESCE(c.run_id,s.run_id) AS owner "
+        f"FROM runs r {canonical_steps.RUN_BINDING_JOINS} "
         "WHERE r.id=?", (run_id,)).fetchone()
     if row is None:
         return None
@@ -502,10 +502,9 @@ def find_running_step_run(conn: sqlite3.Connection, task_id: str,
     """
     scope_key = _effective_scope(slice_key, cycle_key)
     q = ("SELECT r.* FROM runs r "
-         "JOIN workflow_steps ws ON ws.workflow_id=r.workflow_id "
-         "AND ws.step_id=r.step_id "
-         "JOIN workflows w ON w.id=ws.workflow_id "
-         "WHERE w.task_id=? AND ws.status='running' AND ws.run_id=r.id "
+         f"JOIN workflows w ON w.id=r.workflow_id {canonical_steps.RUN_BINDING_JOINS} "
+         "WHERE w.task_id=? AND COALESCE(c.status,s.status)='running' "
+         "AND COALESCE(c.run_id,s.run_id)=r.id "
          "AND r.role_slug=? "
          f"AND r.status IN ({run_status.sql_list(run_status.DISPATCHABLE_RUN_STATUSES)})")
     params: list = [task_id, role_slug]

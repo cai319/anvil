@@ -697,14 +697,21 @@ export const tasksApi = {
     };
   },
   /** Replay/export pages that need the complete timeline must walk cursors. */
-  getAllTaskTimeline: async (id: string, pageSize = 200): Promise<TimelineEvent[]> => {
+  getAllTaskTimeline: async (id: string, pageSize = 200, signal?: AbortSignal): Promise<TimelineEvent[]> => {
     const pages: TimelineEvent[][] = [];
+    const seen = new Set<string>();
     let cursor: string | null = null;
-    for (let i = 0; i < 1000; i += 1) {
-      const page = await tasksApi.getTaskTimeline(id, { limit: pageSize, cursor });
+    while (true) {
+      signal?.throwIfAborted();
+      const page = await tasksApi.getTaskTimeline(id, { limit: pageSize, cursor, signal });
+      signal?.throwIfAborted();
       pages.push(page.items);
-      if (!page.has_more || !page.next_cursor) break;
+      if (!page.has_more) break;
+      if (!page.items.length || !page.next_cursor || seen.has(page.next_cursor)) {
+        throw new Error("任务回放时间线游标未前进");
+      }
       cursor = page.next_cursor;
+      seen.add(cursor);
     }
     const out: TimelineEvent[] = [];
     for (const page of pages.reverse()) out.push(...page);

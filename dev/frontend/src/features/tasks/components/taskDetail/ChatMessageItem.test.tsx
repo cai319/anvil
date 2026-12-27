@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TimelineEvent } from "../../../../app/api";
 import { formatDateTime } from "../../../../shared/ui/time";
@@ -22,7 +22,48 @@ function fakeModel(): TaskDetailModel {
 
 describe("ChatMessageItem", () => {
   afterEach(() => {
+    cleanup();
     vi.restoreAllMocks();
+  });
+
+  function mention(id: number, role: string, payload: Record<string, unknown>): TimelineEvent {
+    return { key: "activity-" + id, ts: "2026-12-19T00:38:59Z", role, kind: "mention",
+      payload: { target: "human", message: "请确认", reply_required: true, ...payload },
+    } as unknown as TimelineEvent;
+  }
+
+  function renderPrompt(first: TimelineEvent, ...rest: TimelineEvent[]) {
+    const model = fakeModel();
+    model.timeline = [first, ...rest];
+    render(<ChatMessageItem model={model} ev={first}
+      roleTokens={new Map()} displayNameFor={slug => slug} />);
+    return screen.queryByPlaceholderText(/直接回复/);
+  }
+
+  it.each(["qa", "dev"])("does not close another request when human answers %s", (target) => {
+    const first = mention(1, "dev", { request_id: "R1", mention_state: "live" });
+    const second = mention(2, target, { request_id: "R2", mention_state: "live" });
+    const reply = mention(3, "human", { target, request_id: "R2", reply_to: "2" });
+    expect(renderPrompt(first, second, reply)).toBeTruthy();
+  });
+
+  it("hides an exact reply even if its original row predates the delta", () => {
+    expect(renderPrompt(mention(1, "dev", { request_id: "R1", mention_state: "live" }),
+      mention(3, "human", { target: "dev", request_id: "R1" }))).toBeNull();
+  });
+
+  it.each(["answered", "suppressed", "superseded"])("honors a %s lifecycle without later events", state => {
+    expect(renderPrompt(mention(1, "dev", { mention_state: state }))).toBeNull();
+  });
+
+  it("does not guess when a reply lacks a request id", () => {
+    expect(renderPrompt(mention(1, "dev", { request_id: "R1", mention_state: "live" }),
+      mention(3, "human", { target: "dev" }))).toBeTruthy();
+  });
+
+  it.each([[1, false], ["2", true], [undefined, false]])("matches legacy thread parent %s precisely", (reply_to, visible) => {
+    expect(Boolean(renderPrompt(mention(1, "dev", {}),
+      mention(3, "human", { target: "dev", reply_to })))).toBe(visible);
   });
 
   it.each([

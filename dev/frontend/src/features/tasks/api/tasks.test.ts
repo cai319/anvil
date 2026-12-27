@@ -279,6 +279,38 @@ describe("task timeline pagination request shape", () => {
     await pending;
   });
 
+  it("stops an abandoned replay before fetching the next page", async () => {
+    const { tasksApi } = await import("./tasks");
+    const controller = new AbortController();
+    fetchMock.mockImplementationOnce(async () => {
+      controller.abort();
+      return okResponse({ items: [{ key: "activity-2" }], next_cursor: "older", has_more: true });
+    });
+    await expect(tasksApi.getAllTaskTimeline("T-1", 1, controller.signal))
+      .rejects.toMatchObject({ name: "AbortError" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
+  });
+
+  it.each([null, "same"])("rejects broken replay cursor %s instead of returning a partial history", async (next_cursor) => {
+    const { tasksApi } = await import("./tasks");
+    fetchMock.mockResolvedValue(okResponse({ items: [{ key: "activity-2" }], next_cursor, has_more: true }));
+    await expect(tasksApi.getAllTaskTimeline("T-1")).rejects.toThrow("游标");
+    expect(fetchMock).toHaveBeenCalledTimes(next_cursor ? 2 : 1);
+  });
+
+  it("does not silently truncate histories longer than 1000 pages", async () => {
+    const { tasksApi } = await import("./tasks");
+    let remaining = 1001;
+    fetchMock.mockImplementation(async () => {
+      const key = "activity-" + remaining--;
+      return okResponse({ items: [{ key }], next_cursor: remaining ? key : null, has_more: !!remaining });
+    });
+    const events = await tasksApi.getAllTaskTimeline("T-1", 1);
+    expect(events).toHaveLength(1001);
+    expect(events[0].key).toBe("activity-1");
+  });
+
   it("walks cursor pages in chronological order for full-history consumers", async () => {
     const item = (key: string, ts: string) => ({
       key, ts, kind: "comment", role: "dev", task_id: "T-1", run_id: null,

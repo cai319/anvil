@@ -347,16 +347,16 @@ def _load_active_runs(conn: sqlite3.Connection) -> list[dict]:
 
 
 def _load_active_slices(conn: sqlite3.Connection) -> list[dict]:
-    rows = _table_rows(
-        conn,
-        "SELECT workflow_id, slice_id, run_id, role_slug, status "
-        "FROM workflow_slices WHERE status IN ('running','submitted')")
-    if rows:
-        return rows
+    # Resolve fallback per Slice, never for the entire database at once.
     return _table_rows(
         conn,
+        "SELECT workflow_id, slice_id, run_id, role_slug, status "
+        "FROM workflow_slices WHERE status IN ('running','submitted') "
+        "UNION ALL "
         "SELECT workflow_id, step_id AS slice_id, run_id, role_slug, status "
-        "FROM workflow_steps WHERE status IN ('running','submitted')")
+        "FROM workflow_steps s WHERE status IN ('running','submitted') "
+        "AND NOT EXISTS (SELECT 1 FROM workflow_slices c "
+        "                WHERE c.workflow_id=s.workflow_id AND c.slice_id=s.step_id)")
 
 
 def _load_task_history(conn: sqlite3.Connection, task_id: str
@@ -1567,16 +1567,6 @@ def commit_plan(conn: sqlite3.Connection, plan: Mapping, *,
     if any action fails, all writes from this plan roll back together.
     """
     wid = str(plan.get("workflow_id") or "")
-    wf_row = conn.execute(
-        "SELECT status FROM workflows WHERE id=?", (wid,)).fetchone()
-    if wf_row is None or str(wf_row["status"] or "") != "running":
-        return {
-            "started": [], "waiting_human": [], "failed": [],
-            "deferred": [], "skipped": [
-                str(action.get("slice_id") or "")
-                for action in (plan.get("actions") or [])],
-            "changed": False, "note": "workflow_not_running",
-        }
     snap = plan.get("_snapshot") or {}
     wf = snap.get("workflow") or {
         "id": wid, "task_id": plan.get("task_id"),
@@ -1606,6 +1596,19 @@ def commit_plan(conn: sqlite3.Connection, plan: Mapping, *,
     if started_tx:
         conn.execute("BEGIN IMMEDIATE")
     try:
+        # An operator can pause the workflow while BEGIN IMMEDIATE waits.
+        wf_row = conn.execute(
+            "SELECT status FROM workflows WHERE id=?", (wid,)).fetchone()
+        if wf_row is None or str(wf_row["status"] or "") != "running":
+            if started_tx:
+                conn.rollback()
+            return {
+                "started": [], "waiting_human": [], "failed": [],
+                "deferred": [], "skipped": [
+                    str(action.get("slice_id") or "")
+                    for action in (plan.get("actions") or [])],
+                "changed": False, "note": "workflow_not_running",
+            }
         conn.execute(f"SAVEPOINT {savepoint}")
     except BaseException:
         if started_tx:

@@ -131,3 +131,23 @@ def test_failed_run_is_not_renewed(tmp_path, monkeypatch):
                          (step["lease_id"],)).fetchone()
     assert lease["status"] != "active"
     conn.close()
+
+
+def test_expired_candidates_respect_slice_precedence_and_ignore_history(tmp_path, monkeypatch):
+    from anvil.services import canonical_steps
+
+    _, conn, wid, step = _running_step(tmp_path, monkeypatch)
+    try:
+        assert canonical_steps.expired_lease_steps(conn) == []
+        conn.execute("UPDATE leases SET status='expired' WHERE id=?", (step["lease_id"],))
+        assert canonical_steps.expired_lease_steps(conn) == [(wid, "S1")]
+        # A stale compatibility projection cannot expire an already finished Slice.
+        conn.execute("DROP TRIGGER IF EXISTS trg_workflow_slices_sync_step_v1")
+        conn.execute("UPDATE workflow_slices SET status='approved' WHERE workflow_id=?", (wid,))
+        assert canonical_steps.expired_lease_steps(conn) == []
+        conn.execute("DELETE FROM workflow_slices WHERE workflow_id=?", (wid,))
+        assert canonical_steps.expired_lease_steps(conn) == [(wid, "S1")]
+        conn.execute("UPDATE workflow_steps SET slice_kind='loop_header' WHERE workflow_id=?", (wid,))
+        assert canonical_steps.expired_lease_steps(conn) == []
+    finally:
+        conn.close()

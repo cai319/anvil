@@ -44,6 +44,16 @@ describe("VirtualList render-node budget (#490)", () => {
     expect((html.match(/data-virtual-row/g) || []).length).toBeLessThanOrEqual(12);
   });
 
+  it("keeps future replay events outside both the DOM and scroll range", () => {
+    const html = renderToStaticMarkup(createElement(VirtualList<number>, {
+      items: items(10_000), itemCount: 2, itemHeight: 40,
+      getKey: String, renderItem: (item) => createElement("span", null, item),
+    }));
+    expect(html).toContain('data-virtual-total="2"');
+    expect(html).toContain("min-height:80px");
+    expect(html.match(/data-virtual-row/g)).toHaveLength(2);
+  });
+
   it("renders the empty slot and no rows for an empty list", () => {
     const html = renderToStaticMarkup(createElement(VirtualList<number>, {
       items: [],

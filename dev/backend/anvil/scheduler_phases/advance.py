@@ -49,26 +49,7 @@ class AdvancePhases:
         leases.reap_expired(conn)
         # A holder that never renewed loses the step; the retry path re-dispatches
         # with a new fence so a zombie run cannot submit.
-        expired_ids = {
-            str(row["id"]) for row in conn.execute(
-                "SELECT id FROM leases WHERE status='expired'").fetchall()
-        }
-        expired_steps: list[tuple[str, str]] = []
-        if expired_ids:
-            candidate_wids = canonical_steps.workflow_ids_for_steps(
-                conn,
-                "SELECT workflow_id, slice_id AS step_id, lease_id "
-                "FROM workflow_slices WHERE status='running' "
-                "AND lease_id IS NOT NULL "
-                "UNION SELECT workflow_id, step_id, lease_id "
-                "FROM workflow_steps WHERE status='running' "
-                "AND lease_id IS NOT NULL")
-            for wid in candidate_wids:
-                for row in canonical_steps.load_step_rows(conn, wid):
-                    if (str(row.get("status") or "") == "running"
-                            and str(row.get("lease_id") or "") in expired_ids):
-                        expired_steps.append((wid, str(row["step_id"])))
-        for wid, step_id in sorted(set(expired_steps)):
+        for wid, step_id in canonical_steps.expired_lease_steps(conn):
             workflow_service.fail_step(
                 conn, wid, step_id,
                 "lease_expired", "environment", failure_class="lease_expired",

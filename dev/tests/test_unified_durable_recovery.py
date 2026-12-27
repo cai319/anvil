@@ -422,3 +422,13 @@ def test_expired_budget_card_does_not_repeat_audit_on_every_scan(env):
     # A new attempt is independently reportable, even with the same reason.
     conn.execute("UPDATE workflow_steps SET recovery_count=recovery_count+1 WHERE workflow_id=?", (wid,))
     assert durable_recovery.scan_failed_slices(conn)["escalated"] == [f"{wid}:{STEP}"]
+
+
+def test_failed_slice_is_not_hidden_by_stale_projection(env):
+    conn = env
+    _, wid = _failed_step(conn, reason="spec_error")
+    conn.execute("DROP TRIGGER IF EXISTS trg_workflow_steps_sync_slice_v1")
+    conn.execute("UPDATE workflow_steps SET status='pending' WHERE workflow_id=?", (wid,))
+    conn.commit()
+    assert durable_recovery.scan_failed_slices(conn)["escalated"] == [f"{wid}:{STEP}"]
+    assert durable_recovery.scan_failed_slices(conn)["deduped"] == [f"{wid}:{STEP}"]

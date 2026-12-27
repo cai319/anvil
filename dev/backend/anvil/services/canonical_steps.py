@@ -17,6 +17,25 @@ import json
 import sqlite3
 
 
+# Run queries alias runs as r. Match on identity before checking ownership:
+# a present but unbound Slice must never inherit a stale projection's owner.
+RUN_BINDING_JOINS = """
+    LEFT JOIN workflow_slices c
+      ON c.workflow_id=r.workflow_id AND c.slice_id=r.step_id
+    LEFT JOIN workflow_steps s
+      ON c.slice_id IS NULL AND s.workflow_id=r.workflow_id AND s.step_id=r.step_id
+"""
+
+
+def owns_running_slice(conn: sqlite3.Connection, run_id: str, step_id: str) -> bool:
+    """A return may resume only the live owner in a running Workflow."""
+    return conn.execute(
+        f"SELECT 1 FROM runs r JOIN workflows w ON w.id=r.workflow_id {RUN_BINDING_JOINS} "
+        "WHERE r.id=? AND r.step_id=? AND w.status='running' "
+        "AND COALESCE(c.status,s.status)='running' AND COALESCE(c.run_id,s.run_id)=r.id",
+        (run_id, step_id)).fetchone() is not None
+
+
 def _loop_aliases(conn: sqlite3.Connection, workflow_id: str) -> dict[str, str]:
     """Map canonical ``loop_<hash>`` / raw loop ids to the readable loop step id."""
     try:
@@ -143,6 +162,27 @@ def get_step_row(conn: sqlite3.Connection, workflow_id: str,
     return _normalize_legacy(row) if row is not None else None
 
 
+def expired_lease_steps(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+    """Snapshot affected identities before fail_step mutates the workflow."""
+    if not conn.execute("SELECT 1 FROM leases WHERE status='expired' LIMIT 1").fetchone():
+        return []
+    rows = conn.execute("""
+        WITH candidates AS (
+            SELECT workflow_id, slice_id AS step_id, lease_id FROM workflow_slices
+             WHERE status='running' AND slice_kind IS NOT 'loop_header' AND lease_id IS NOT NULL
+            UNION ALL
+            SELECT workflow_id, step_id, lease_id FROM workflow_steps s
+             WHERE status='running' AND slice_kind IS NOT 'loop_header' AND lease_id IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM workflow_slices c
+                                WHERE c.workflow_id=s.workflow_id AND c.slice_id=s.step_id
+                                  AND c.slice_kind IS NOT 'loop_header'))
+        SELECT workflow_id, step_id FROM candidates
+         WHERE workflow_id<>'' AND step_id<>'' AND EXISTS (
+            SELECT 1 FROM leases l WHERE l.id=candidates.lease_id AND l.status='expired')""")
+    # Sorting only matches avoids an ordered full-index walk over closed Slices.
+    return sorted((row[0], row[1]) for row in rows)
+
+
 def watchdog_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     """Snapshot running units and their Run before any watchdog callbacks.
 
@@ -248,6 +288,7 @@ def has_active_run(conn: sqlite3.Connection, workflow_id: str,
 
 
 __all__ = [
+    "RUN_BINDING_JOINS", "owns_running_slice", "expired_lease_steps",
     "HUMAN_GATE_KINDS", "get_step_row", "has_active_run", "is_human_gate",
     "load_step_rows", "workflow_ids_for_steps", "workflow_row",
 ]
