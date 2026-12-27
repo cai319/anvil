@@ -24,7 +24,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
-from . import failure_attribution
+from . import canonical_steps, failure_attribution
 from . import role_eval_common as common
 
 POLICY_EXECUTOR = "executor"
@@ -68,22 +68,15 @@ def _final_workflow(conn: sqlite3.Connection, task_id: str) -> dict | None:
     return dict(row) if row is not None else None
 
 
-def _workflow_steps(conn: sqlite3.Connection, workflow_id: str,
-                    role_slug: str | None = None) -> list[dict]:
-    clauses = ["workflow_id=?"]
-    params: list[Any] = [workflow_id]
-    if role_slug is not None:
-        clauses.append("role_slug=?")
-        params.append(role_slug)
-    return _rows(
-        conn,
-        "SELECT workflow_id, step_id, title, role_slug, status, kind, gate, "
-        "reviewer, acceptance_json, contract, deliverables_json, rework_count, "
-        "failure_reason, run_id, depends_on_json, started_at, ended_at, "
-        "submitted_at, slice_key, cycle_key, slice_kind "
-        "FROM workflow_steps WHERE " + " AND ".join(clauses) +
-        " ORDER BY COALESCE(started_at, '') ASC, step_id ASC",
-        params)
+def _workflow_steps(conn: sqlite3.Connection, workflow_id: str) -> list[dict]:
+    # Keep the evaluation projection narrow, including for canonical-only rows.
+    fields = ("workflow_id step_id title role_slug status kind gate reviewer "
+              "acceptance_json contract deliverables_json rework_count failure_reason "
+              "run_id depends_on_json started_at ended_at submitted_at slice_key "
+              "cycle_key slice_kind").split()
+    rows = canonical_steps.load_step_rows(conn, workflow_id)
+    return sorted(({key: row.get(key) for key in fields} for row in rows),
+                  key=lambda r: (r["started_at"] or "", r["step_id"]))
 
 
 def _role_policy_override(conn: sqlite3.Connection, role_slug: str) -> str | None:

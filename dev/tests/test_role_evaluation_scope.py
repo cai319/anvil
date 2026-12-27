@@ -403,3 +403,26 @@ def test_step_facts_include_reviews_and_engine_checks(tmp_path):
             "total": 2, "approved": 1, "rejected": 1, "other": 0}
     finally:
         conn.close()
+
+
+def test_loop_slice_only_and_shadowed_rows_belong_to_current_owner(tmp_path):
+    conn = _connect(tmp_path)
+    try:
+        _task(conn)
+        _workflow(conn, "W", "T1")
+        _step(conn, "W", "loop.a", "obsolete")
+        _step(conn, "W", "legacy", "current")
+        for sid in ("loop.a", "loop.b"):
+            conn.execute(
+                "INSERT INTO workflow_slices (workflow_id,slice_id,step_id,logical_step_id,"
+                "slice_kind,title,role_slug,status,created_at,updated_at) "
+                "VALUES ('W',?,?, 'verify','loop_slice',?, 'current','approved','t','t')",
+                (sid, sid, sid))
+        conn.commit()
+        before = conn.total_changes
+        facts = scope.episode_facts(conn, "T1", "current")
+        assert [s["step_id"] for s in facts["steps"]] == ["legacy", "loop.a", "loop.b"]
+        assert not scope.role_scope(conn, "T1", "obsolete")["owned_steps"]
+        assert conn.total_changes == before
+    finally:
+        conn.close()
