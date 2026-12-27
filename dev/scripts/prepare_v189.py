@@ -16,7 +16,7 @@ if __name__ == "__main__":
     sys.path[:0] = [str(root / "backend"), str(root)]
 
 from scripts.v189_tasks import inspect_tasks
-from anvil.services.template_upgrade_189 import prepare_templates
+from anvil.services.template_upgrade_189 import inspect_template_pins, prepare_templates
 
 
 class PreparationError(RuntimeError):
@@ -49,14 +49,19 @@ def _prepare(conn: sqlite3.Connection, *, apply: bool) -> dict:
     counts = _protected_counts(conn)
     tasks = inspect_tasks(conn, apply=apply)
     templates = prepare_templates(conn, apply=apply)
+    pin_risks = inspect_template_pins(conn)
     if apply:
         if not conn.in_transaction or _protected_counts(conn) != counts:
             raise PreparationError("Unexpected transaction or history change")
         _check(conn)
         conn.commit()
-    reviews = tasks["review_count"] + sum(item["status"] == "review" for item in templates)
+    # Consumers form one extra group. Count each template once across
+    # its draft, current publication and explicitly selectable history.
+    reviews = tasks["review_count"] + bool(pin_risks) + sum(
+        t["status"] == "review" or t["published_review"] or bool(t.get("historical_risks"))
+        for t in templates)
     return {"mode": "staged" if apply else "read-only", "schema": 5,
-            "review_groups": reviews,
+            "review_groups": reviews, "template_pin_risks": pin_risks,
             "counts": counts, "tasks": tasks, "templates": templates}
 
 
@@ -91,15 +96,31 @@ def prepare(source: Path, stage: Path | None = None) -> dict:
 def _summary(report: dict) -> dict:
     """Allow only counters and fixed labels, including for detached sources."""
     tasks = report["tasks"]
+    templates = report["templates"]
+
+    def counts(key: str) -> Counter:
+        total = Counter()
+        for template in templates:
+            total.update(template.get(key, {}))
+        return total
+
     return {
         **{key: report[key] for key in ("schema", "mode", "counts", "review_groups")},
         **{key: tasks[key] for key in ("tables", "repairable_count", "repaired_count")},
+        "template_pin_risks": report["template_pin_risks"],
+        "reconciliation": tasks["reconciliation"],
         "missing_tasks": len(tasks["missing_task_ids"]),
         "detached_tables": len(tasks["unowned_sources"]),
         "unowned_workflows": len(tasks["unowned_workflows"]),
-        "template_status": Counter(t["status"] for t in report["templates"]),
-        "template_risks": Counter(reason for t in report["templates"]
+        "template_status": Counter(t["status"] for t in templates),
+        "template_risks": Counter(reason for t in templates
                                   if t["status"] == "review" for reason in t["reasons"]),
+        "published_template_risks": Counter(
+            reason for t in templates for reason in t["published_reasons"]),
+        "historical_template_risks": counts("historical_risks"),
+        "template_preview": counts("preview"),
+        "published_rule_counts": counts("published_counts"),
+        "draft_rule_counts": counts("draft_counts"),
     }
 
 
