@@ -18,8 +18,8 @@ import {
   draftApproveLabel,
   isAutoRemediationBlocker,
   isLessonClusterItem,
-  roleBlockerText,
 } from "../model/inboxRules";
+import { roleBlockerText } from "../../roles-runtime/model/roleBlockerText";
 
 const recoveryActions = {
   retry_slice: ["重试该 Slice", "将此步骤重新排队，按依赖恢复后续步骤。"],

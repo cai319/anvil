@@ -3,7 +3,7 @@ import { api, type BoardDraft, type DraftReviewItem } from "../../../app/api";
 import { confirmDialog, promptDialog } from "../../../shared/ui/dialogs";
 import { WORKFLOW_RESTART_CONFIRMATION, WORKFLOW_RESTART_REASON } from "../../../shared/domain/workflowRestart";
 import { DraftWorkflowView } from "../../workflow/components/DraftWorkflowView";
-import { draftBlockerText } from "./taskDetail/taskDetailHelpers";
+import { roleBlockerText } from "../../roles-runtime/model/roleBlockerText";
 import { DraftParticipants } from "./DraftParticipants";
 import { DraftReviewPlan } from "./DraftReviewPlan";
 
@@ -25,6 +25,8 @@ export function DraftApprovalCard({
   displayNameFor: (slug: string) => string;
 }) {
   const workflow = d.kind === "workflow";
+  const blocked = !!d.role_suggestion_blockers?.length;
+  const blockerText = roleBlockerText(d.role_suggestion_blockers);
   const [edit, setEdit] = useState<{ revision: string; items: DraftReviewItem[] } | null>(null);
   const plan = workflow ? edit?.items ?? d.tree?.quality_review_plan ?? [] : [];
   const stale = !!edit && edit.revision !== d.draft_revision;
@@ -82,11 +84,7 @@ export function DraftApprovalCard({
           <div className="muted">反馈路径：{d.tree.feedback_rules.join("；")}</div>
         ) : null}
       </details>
-      {(d.role_suggestion_blockers?.length ?? 0) > 0 && (
-        <div className="inbox-blocker">
-          {draftBlockerText(d.role_suggestion_blockers)}
-        </div>
-      )}
+      {blocked && <div className="inbox-blocker">{blockerText}</div>}
       <div className="card-actions">
         {d.kind === "workflow" && (
           <a className="small button-like" href={`/templates?draft=${encodeURIComponent(d.id)}`}>
@@ -95,9 +93,8 @@ export function DraftApprovalCard({
         )}
         <button
           className="primary small"
-          disabled={busy || invalid || (d.role_suggestion_blockers?.length ?? 0) > 0}
-          title={(d.role_suggestion_blockers?.length ?? 0) > 0
-            ? draftBlockerText(d.role_suggestion_blockers) : undefined}
+          disabled={busy || invalid || blocked}
+          title={blocked ? blockerText : undefined}
           onClick={() => act(async () => {
             if (d.kind === "workflow_revision") {
               const rerunNote = d.tree?.impact?.classification === "safe_external"
@@ -129,7 +126,7 @@ export function DraftApprovalCard({
             }
             await Promise.all([refreshWorkflow(), refreshDrafts()]);
           })}
-        >{(d.role_suggestion_blockers?.length ?? 0) > 0 ? "先处理角色建议"
+        >{blocked ? "先处理角色建议"
           : d.kind === "workflow_revision" ? "应用修订（不重启）"
             : d.kind === "workflow" ? (plan.length ? "批准工作流及 " + plan.length + " 项安排" : "批准并启动工作流")
               : "批准并落板（步骤按依赖自动启动）"}</button>

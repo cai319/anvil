@@ -1,6 +1,6 @@
 import { recoveryNotice } from "../../../../shared/domain/recoveryNotice";
 import type { ReactNode } from "react";
-import type { BoardDraft, TimelineEvent, WorkflowStep } from "../../../../app/api";
+import type { TimelineEvent, WorkflowStep } from "../../../../app/api";
 import { parseTaskTab, type TaskTab } from "../../../../shared/domain/taskTab";
 import { stripLeadingMention } from "../../model/decisionCard";
 import { stripSliceCriteria } from "../../../../shared/domain/internalMarkers";
@@ -10,19 +10,6 @@ import { MENTION_STATES, type MentionState } from "../../../../generated/statusV
 
 export const stepAuthority = (st: WorkflowStep): "ai" | "human" | "joint" =>
   resolveDecisionAuthority(st);
-
-export function draftBlockerText(blockers: BoardDraft["role_suggestion_blockers"]): string {
-  if (!blockers?.length) return "";
-  return blockers.map((b) => {
-    if (b.reason === "pending_role_suggestion") {
-      return `先处理角色建议 ${b.draft_id}（${b.requested_assignees.join("、")}）`;
-    }
-    const missing = b.missing_roles?.length ? `未创建：${b.missing_roles.join("、")}` : "";
-    const unbound = b.unbound_roles?.length ? `未绑定：${b.unbound_roles.join("、")}` : "";
-    return `角色授权已批准，等待 ${b.planner || "planner"} 创建/绑定`
-      + (missing || unbound ? `（${[missing, unbound].filter(Boolean).join("；")}）` : "");
-  }).join("；");
-}
 
 // 系统伪发送者：workflow 引擎/系统通知不是真实 Agent 角色。
 export const SYSTEM_SENDERS: Record<string, string> = {

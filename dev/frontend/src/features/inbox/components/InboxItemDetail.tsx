@@ -9,8 +9,8 @@ import {
   forbiddenContextBlockerText,
   isForbiddenContextBlocker,
   isAutoRemediationBlocker,
-  roleBlockerText,
 } from "../model/inboxRules";
+import { roleBlockerText } from "../../roles-runtime/model/roleBlockerText";
 
 /** Expanded row detail: pure projection of inbox metadata. */
 export function InboxItemDetail({ item: it }: { item: InboxItem }) {

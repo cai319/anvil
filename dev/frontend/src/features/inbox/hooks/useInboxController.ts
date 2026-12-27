@@ -24,9 +24,9 @@ import {
 import {
   draftApprovalOutcomeNotice,
   draftRejectNeedsFeedback,
-  roleBlockerText,
   isRoleSuggestionBlocked,
 } from "../model/inboxRules";
+import { roleBlockerText } from "../../roles-runtime/model/roleBlockerText";
 
 export interface InboxController {
   items: InboxItem[];
