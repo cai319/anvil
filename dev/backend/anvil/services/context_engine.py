@@ -172,15 +172,15 @@ class ContextEngineMixin:
         }
 
     def reset_session(self, role: str, cic: bool = False,
-                      task_id=_ALL_SLOTS, slice_key: str | None = None,
+                      task_id=_ALL_SLOTS, cycle_key: str | None = None,
                       slice_id: str | None = None,
                       all_slices: bool = False,
                       stage: str | None = None) -> None:
         """清空上下文槽并释放进程；下一次唤醒新建上下文。
 
         - `task_id` 省略：清空该角色的**所有 task/slice 槽**（角色级 reset）；
-        - 指定 task_id + slice_key：只清该 slice；
-        - 指定 task_id 且 slice_key=None：只清 task 级槽；
+        - 指定 task_id + slice_id 时清物理步骤槽，缺省时按 cycle_key 回退；
+        - 仅指定 task_id：只清 task 级槽；
         - `all_slices=True`：清该 task 的全部 slice 槽（任务级重置）。
         - `stage`：把清理范围收窄到 ``(task, slice_id, stage)`` 槽，例如 decide
           阶段独立槽；不传时保持原有精确槽行为。
@@ -191,7 +191,9 @@ class ContextEngineMixin:
         """
         clear_all = task_id is _ALL_SLOTS
         key = None if clear_all else context_key(
-            task_id, slice_key, slice_id=slice_id, stage=stage)
+            task_id, cycle_key, slice_id=slice_id, stage=stage)
+        scope = dict(task_id=task_id, slice_key=cycle_key, slice_id=slice_id,
+                     stage=stage, all_slices=all_slices, key=key)
         r = self._roles.get(role)
         if r is not None:
             with r.lock:
@@ -200,10 +202,6 @@ class ContextEngineMixin:
                     removed_queue = list(r.queue)
                     r.queue.clear()
                 else:
-                    scope = dict(
-                        task_id=task_id, slice_key=slice_key,
-                        slice_id=slice_id, stage=stage, all_slices=all_slices,
-                        key=key)
                     removed_queue = [
                         q for q in r.queue
                         if run_delivery.queue_scope_matches(q, **scope)]
@@ -271,10 +269,6 @@ class ContextEngineMixin:
             elif all_slices and task_id is not None:
                 run_delivery.drop_for_task(conn, task_id, "session_reset")
             else:
-                scope = dict(
-                    task_id=task_id, slice_key=slice_key,
-                    slice_id=slice_id, stage=stage, all_slices=all_slices,
-                    key=key)
                 run_delivery.drop_matching(
                     conn,
                     match=lambda row: run_delivery.queue_scope_matches(
@@ -1069,7 +1063,7 @@ class ContextEngineMixin:
             from . import memory as memory_service
             snap = memory_service.consolidate_context(
                 conn, r.role, r.current_task_id, trigger, r.current_run_id,
-                slice_key=r.current_slice_key)
+                cycle_key=r.current_slice_key)
             if snap:
                 self._log(r.role,
                           f"[anvil] knowledge snapshot saved: {snap.get('path')}")

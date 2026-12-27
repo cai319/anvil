@@ -1085,7 +1085,7 @@ def test_reset_session_only_clears_target_slice(env):
     assert _wait(lambda: _run_status(mgr.db_path, rb["id"]) == "suspended")
     sid_a, sid_b = [x[1] for x in _argv_lines(log)[:2]]
 
-    mgr.reset_session("qa-role", task_id=task["id"], slice_key="A")
+    mgr.reset_session("qa-role", task_id=task["id"], cycle_key="A")
     st = mgr.status("qa-role")
     assert st["alive"] is True
     assert st["context_slice_key"] == "B"

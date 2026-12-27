@@ -207,7 +207,7 @@ def test_new_slice_context_seeds_from_legacy_cycle_slot(tmp_path, monkeypatch):
     memory_service.write_note(
         conn, "dev", "knowledge/t1/cycle-a-summary.md",
         "LEGACY-CYCLE-SUMMARY：上一个 cycle 的结论", kind="task_snapshot",
-        scope="task", task_id="T1", slice_key="A", tags=["cycle-summary"])
+        scope="task", task_id="T1", cycle_key="A", tags=["cycle-summary"])
     run = runs_service.create_run(
         conn, "dev", "T1", step_id="A.execute", slice_key="A", origin="step",
         workflow_id=wf_id)

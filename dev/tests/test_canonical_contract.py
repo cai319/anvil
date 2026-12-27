@@ -332,7 +332,10 @@ def test_v189_compatibility_is_bounded_and_blocks_promotion():
     entries = [entry for group in ("legacy", "legacy_cli_options")
                for spec in registry[group].values() for entry in spec["allowlist"]
                if entry["remove_in"] == "#513"]
-    assert len(entries) <= 40
+    assert len(entries) <= 38
+    assert not {entry.get("path") for entry in registry["legacy"]["slice_key"]["allowlist"]} & {
+        "backend/anvil/api/memory.py", "backend/anvil/api/runs.py",
+    }
     assert "#467" in registry["removal_policy"]["retired_tickets"]
     assert not contract_audit.audit_removal_policy(registry, current_version="1.89.1")
     assert any(f.name == "#513" for f in contract_audit.audit_removal_policy(

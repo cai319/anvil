@@ -93,7 +93,7 @@ class MonitorPhases:
                     # 避免自动恢复后的新会话对历史一无所知。
                     mgr.reset_session(  # type: ignore[union-attr]
                         role, cic=True, task_id=r["task_id"],
-                        slice_key=r["cycle_key"],
+                        cycle_key=r["cycle_key"],
                         slice_id=str(r["step_id"] or "").strip() or None,
                         stage=r["stage"])
                     self._pump(r["id"], "process_exit", {

@@ -347,21 +347,7 @@
           "name": "slice_key",
           "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
           "remove_in": "#513",
-          "path": "backend/anvil/api/memory.py"
-        },
-        {
-          "surface": "api",
-          "name": "slice_key",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#513",
           "path": "backend/anvil/api/roles.py"
-        },
-        {
-          "surface": "api",
-          "name": "slice_key",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#513",
-          "path": "backend/anvil/api/runs.py"
         },
         {
           "surface": "api",

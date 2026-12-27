@@ -272,7 +272,7 @@ def _reset(run_id: str, mode: str, request: Request, conn) -> dict:
         try:
             services.memory.consolidate_context(
                 conn, run["role_slug"], run.get("task_id"),
-                "run-session-reset", run_id, slice_key=run_cycle)
+                "run-session-reset", run_id, cycle_key=run_cycle)
         except Exception:  # noqa: BLE001 —— 快照失败不阻断 reset
             pass
 
@@ -289,7 +289,7 @@ def _reset(run_id: str, mode: str, request: Request, conn) -> dict:
             # 传 run.stage 让 decide 等 stage 独立槽真正被清（队列/进程/session）。
             mgr.reset_session(
                 run["role_slug"], task_id=run.get("task_id"),
-                slice_key=run_cycle,
+                cycle_key=run_cycle,
                 slice_id=str(run.get("step_id") or "").strip() or None,
                 stage=run.get("stage"))
         else:
