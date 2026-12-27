@@ -20,6 +20,7 @@ from typing import Any
 
 from .. import config
 from ..util import now_iso
+from . import canonical_steps
 from . import role_eval_common as common
 from . import role_evaluation_aggregation as aggregation
 from . import role_evaluation_planner as planner_policy
@@ -150,11 +151,9 @@ def _candidate_roles(conn: sqlite3.Connection, task_id: str) -> list[str]:
             (task_id,)).fetchall() if row["role_slug"])
     workflow_id = _final_workflow_id(conn, task_id)
     if workflow_id:
-        roles.update(
-            str(row["role_slug"]) for row in conn.execute(
-                "SELECT DISTINCT role_slug FROM workflow_steps "
-                "WHERE workflow_id=?", (workflow_id,)).fetchall()
-            if row["role_slug"])
+        roles.update(str(row["role_slug"])
+                     for row in canonical_steps.load_step_rows(conn, workflow_id)
+                     if row["role_slug"])
     return sorted(role for role in roles if role not in _EXCLUDED_ROLES)
 
 
@@ -168,12 +167,25 @@ _percentile = common.percentile
 def _role_approved_token_samples(conn: sqlite3.Connection,
                                  role_slug: str) -> list[int]:
     """Tokens per approved step run for a role (role-wide cost baseline)."""
+    # Resolve ownership before filtering legacy rows by approval. IN keeps a
+    # shared run's token events single-counted across multiple physical steps.
     rows = conn.execute(
-        "SELECT COALESCE(SUM(tu.input_tokens + tu.output_tokens + "
-        "tu.cache_read_tokens + tu.cache_creation_tokens), 0) AS tokens "
-        "FROM workflow_steps ws JOIN token_usage tu ON tu.run_id = ws.run_id "
-        "WHERE ws.role_slug=? AND ws.status='approved' AND ws.run_id IS NOT NULL "
-        "GROUP BY ws.run_id", (role_slug,)).fetchall()
+        """
+        SELECT SUM(input_tokens + output_tokens + cache_read_tokens + cache_creation_tokens) AS tokens
+        FROM token_usage WHERE run_id IN (
+            SELECT run_id FROM workflow_slices
+            WHERE role_slug=?1 AND status='approved' AND run_id IS NOT NULL
+              AND slice_kind IS NOT 'loop_header'
+            UNION ALL
+            SELECT s.run_id FROM workflow_steps s
+            WHERE s.role_slug=?1 AND s.status='approved' AND s.run_id IS NOT NULL
+              AND s.slice_kind IS NOT 'loop_header'
+              AND NOT EXISTS (
+                  SELECT 1 FROM workflow_slices c
+                  WHERE c.workflow_id=s.workflow_id AND c.slice_id=s.step_id
+                    AND c.slice_kind IS NOT 'loop_header')
+        ) GROUP BY run_id
+        """, (role_slug,))
     return sorted(int(row["tokens"] or 0) for row in rows
                   if int(row["tokens"] or 0) > 0)
 
