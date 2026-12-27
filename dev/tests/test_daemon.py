@@ -498,9 +498,15 @@ def test_same_process_reused_and_resume_after_exit(env):
     run = runs_service.create_run(conn, "qa-role", task_id=None)
     runs_service.set_status(conn, run["id"], "running")  # 等价于 spawn_node 的状态流转
 
+    # The Run is suspended before the reader retires the active turn. Observe
+    # both boundaries within the same deadline before reusing the process.
+    def turn_idle():
+        return (_run_status(db_path, run["id"]) == "suspended"
+                and mgr.status("qa-role")["status"] == "idle")
+
     # 第一次唤醒：新建会话进程
     _deliver(mgr, conn, fake, log, run["id"], "first")
-    assert _wait(lambda: _run_status(db_path, run["id"]) == "suspended"), "一轮结束应转 suspended"
+    assert _wait(turn_idle), "一轮结束应转 suspended"
     st1 = mgr.status("qa-role")
     assert st1["alive"] and st1["status"] == "idle"
     assert st1["model_id"] == "fake-1m"
@@ -510,7 +516,7 @@ def test_same_process_reused_and_resume_after_exit(env):
 
     # 第二次唤醒：复用同一进程（核心要求：不新起进程）
     _deliver(mgr, conn, fake, log, run["id"], "second")
-    assert _wait(lambda: _run_status(db_path, run["id"]) == "suspended")
+    assert _wait(turn_idle)
     st2 = mgr.status("qa-role")
     assert st2["alive"] and st2["pid"] == pid1
 
@@ -518,7 +524,7 @@ def test_same_process_reused_and_resume_after_exit(env):
     mgr.kill("qa-role")
     assert _wait(lambda: not mgr.status("qa-role")["alive"])
     _deliver(mgr, conn, fake, log, run["id"], "third")
-    assert _wait(lambda: _run_status(db_path, run["id"]) == "suspended")
+    assert _wait(turn_idle)
     # run 日志记录完整上下文与模型/工具交互
     c = open_conn(db_path)
     run_row = runs_service.get_run(c, run["id"])
