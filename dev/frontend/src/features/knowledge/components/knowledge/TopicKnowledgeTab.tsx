@@ -66,7 +66,7 @@ function RepoBadges({ repo }: { repo: TopicRepo }) {
 }
 
 function RepoCardRow({ card, selected, busy, channels, llmEnabled,
-  onToggle, onAct, onEdit, onClean, onFeedback, onReview, onToChannel, onToShared }: {
+  onToggle, onAct, onEdit, onClean }: {
   card: RepoCard;
   selected?: boolean;
   busy: boolean;
@@ -76,10 +76,6 @@ function RepoCardRow({ card, selected, busy, channels, llmEnabled,
   onAct: (fn: () => Promise<unknown>) => void;
   onEdit: () => void;
   onClean: () => void;
-  onFeedback: (signal: "helpful" | "unhelpful") => void;
-  onReview: () => void;
-  onToChannel: (workspaceId: string) => void;
-  onToShared: () => void;
 }) {
   const [channel, setChannel] = useState("");
   const [open, setOpen] = useState(false);
@@ -165,20 +161,20 @@ function RepoCardRow({ card, selected, busy, channels, llmEnabled,
                 {channels.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
               <button type="button" className="small" disabled={busy || !channel}
-                onClick={() => onToChannel(channel)}>收割</button>
+                onClick={() => onAct(() => api.repoCardToChannel(card.id, channel))}>收割</button>
             </span>
           )}
           {card.status === "approved" && (
             <>
               <button type="button" className="small" disabled={busy}
-                onClick={() => onFeedback("helpful")}>有效</button>
+                onClick={() => onAct(() => api.feedbackRepoCard(card.id, { signal: "helpful" }))}>有效</button>
               <button type="button" className="small" disabled={busy}
-                onClick={() => onFeedback("unhelpful")}>无效</button>
+                onClick={() => onAct(() => api.feedbackRepoCard(card.id, { signal: "unhelpful" }))}>无效</button>
               <button type="button" className="small" disabled={busy}
-                onClick={onToShared}>→ 共享经验</button>
+                onClick={() => onAct(() => api.repoCardToShared(card.id))}>→ 共享经验</button>
               {reviewDue && (
                 <button type="button" className="small" disabled={busy}
-                  onClick={onReview}>复核通过</button>
+                  onClick={() => onAct(() => api.reviewRepoCard(card.id, "keep"))}>复核通过</button>
               )}
             </>
           )}
@@ -463,57 +459,36 @@ export function TopicKnowledgeTab({ channels }: { channels: Channel[] }) {
   const batchRepo = async (approve: boolean) => {
     const ids = [...picked].filter((id) => queue.some((c) => c.id === id));
     if (ids.length === 0) return;
-    setBusy("batch-repo");
-    setError(null);
-    try {
+    await act("batch-repo", async () => {
       for (const id of ids) {
         await (approve ? api.approveRepoCard(id) : api.rejectRepoCard(id));
       }
       setPicked(new Set());
-      await load();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(null);
-    }
+    });
   };
 
   const batchTask = async () => {
     const ids = [...pickedTasks].filter((id) => taskQueue.some((c) => c.id === id));
     if (ids.length === 0) return;
-    setBusy("batch-task");
-    setError(null);
-    try {
+    await act("batch-task", async () => {
       for (const id of ids) {
         const card = taskQueue.find((c) => c.id === id);
         if (card) await api.approveTaskKnowledge(card.task_id, card.id);
       }
       setPickedTasks(new Set());
-      await load();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(null);
-    }
+    });
   };
 
   const createRepo = async () => {
     const name = newName.trim();
     if (!name) return;
-    setBusy("create");
-    setError(null);
-    try {
+    await act("create", async () => {
       await api.createTopicRepo({ repo: name, description: newDesc.trim() });
       setNewName("");
       setNewDesc("");
       setCreateOpen(false);
       setSelectedRepo(name);
-      await load();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(null);
-    }
+    });
   };
 
   const lockSelected = async () => {
@@ -521,6 +496,21 @@ export function TopicKnowledgeTab({ channels }: { channels: Channel[] }) {
     await act("lock", () => api.lockTopicRepo(
       selected.display_name, !Boolean(selected.locked)));
   };
+
+  const renderRepoCard = (card: RepoCard, queued: boolean) => (
+    <RepoCardRow
+      key={card.id}
+      card={card}
+      selected={queued && picked.has(card.id)}
+      busy={busy === card.id || (queued && busy === "batch-repo") || cleanBusy}
+      channels={channels}
+      llmEnabled={llmEnabled}
+      onToggle={queued ? (id) => toggle(picked, id, setPicked) : undefined}
+      onEdit={() => openEditor("repo", card)}
+      onClean={() => { void cleanCard(card); }}
+      onAct={(fn) => { void act(card.id, fn); }}
+    />
+  );
 
   const pendingTotal = queue.length + taskQueue.length;
 
@@ -646,32 +636,7 @@ export function TopicKnowledgeTab({ channels }: { channels: Channel[] }) {
               <>
                 <h4 className="knowledge-list-title">主题知识库草稿 {queue.length}</h4>
                 <ul className="knowledge-record-list">
-                  {queueWindow.visible.map((card) => (
-                    <RepoCardRow
-                      key={card.id}
-                      card={card}
-                      selected={picked.has(card.id)}
-                      busy={busy === card.id || busy === "batch-repo" || cleanBusy}
-                      channels={channels}
-                      llmEnabled={llmEnabled}
-                      onToggle={(id) => toggle(picked, id, setPicked)}
-                      onEdit={() => openEditor("repo", card)}
-                      onClean={() => { void cleanCard(card); }}
-                      onFeedback={(signal) => {
-                        void act(card.id, () => api.feedbackRepoCard(card.id, { signal }));
-                      }}
-                      onReview={() => {
-                        void act(card.id, () => api.reviewRepoCard(card.id, "keep"));
-                      }}
-                      onAct={(fn) => { void act(card.id, fn); }}
-                      onToChannel={(workspaceId) => {
-                        void act(card.id, () => api.repoCardToChannel(card.id, workspaceId));
-                      }}
-                      onToShared={() => {
-                        void act(card.id, () => api.repoCardToShared(card.id));
-                      }}
-                    />
-                  ))}
+                  {queueWindow.visible.map((card) => renderRepoCard(card, true))}
                   {queueWindow.hidden > 0 && (
                     <li>
                       <button type="button" className="small"
@@ -734,30 +699,7 @@ export function TopicKnowledgeTab({ channels }: { channels: Channel[] }) {
             hint="任务完成、失败或返工时会生成任务级草稿；批准后可晋升到这里。" />
         ) : (
           <ul className="knowledge-record-list">
-            {cardWindow.visible.map((card) => (
-              <RepoCardRow
-                key={card.id}
-                card={card}
-                busy={busy === card.id || cleanBusy}
-                channels={channels}
-                llmEnabled={llmEnabled}
-                onEdit={() => openEditor("repo", card)}
-                onClean={() => { void cleanCard(card); }}
-                onFeedback={(signal) => {
-                  void act(card.id, () => api.feedbackRepoCard(card.id, { signal }));
-                }}
-                onReview={() => {
-                  void act(card.id, () => api.reviewRepoCard(card.id, "keep"));
-                }}
-                onAct={(fn) => { void act(card.id, fn); }}
-                onToChannel={(workspaceId) => {
-                  void act(card.id, () => api.repoCardToChannel(card.id, workspaceId));
-                }}
-                onToShared={() => {
-                  void act(card.id, () => api.repoCardToShared(card.id));
-                }}
-              />
-            ))}
+            {cardWindow.visible.map((card) => renderRepoCard(card, false))}
             {cardWindow.hidden > 0 && (
               <li>
                 <button type="button" className="small"
