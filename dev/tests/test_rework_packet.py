@@ -364,3 +364,30 @@ def test_assignee_fallback_packet_blocks_final_review_until_evidence(tmp_path):
         assert rework.readiness_blocker(conn, "T1", wf["id"]) is None
     finally:
         conn.close()
+
+
+@pytest.mark.parametrize("mode", ["legacy", "shadow", "plan"])
+def test_rework_never_spends_target_capacity_on_an_unrelated_slice(tmp_path, monkeypatch, mode):
+    from tests.runtime_model import ScenarioHarness
+    harness = ScenarioHarness(tmp_path, monkeypatch, config_overrides={
+        "SCHEDULER_DISPATCH_MODE": mode})
+    try:
+        tid = harness.create_task()
+        wid = harness.create_workflow(tid, {"steps": [
+            {"id": "other", "role": "developer", "title": "independent"},
+            {"id": "target", "role": "developer", "title": "fix"},
+        ]})["id"]
+        packet = {"workflow_id": wid, "task_id": tid, "packet_id": "rp",
+                  "target_slices": [{"slice_id": "target"}]}
+        result = rework.start_attempts(
+            harness.conn, packet, starter=harness.executor._starter_for(harness.conn, wid))
+        assert result["started"] == ["target"]
+        assert result["attempts"]["target"]
+        assert result["deferred"] == []
+        assert [r[0] for r in harness.conn.execute(
+            "SELECT step_id FROM runs WHERE workflow_id=?", (wid,))] == ["target"]
+        assert not rework.start_attempts(harness.conn, packet)["started"]
+        assert harness.conn.execute(
+            "SELECT count(*) FROM runs WHERE workflow_id=?", (wid,)).fetchone()[0] == 1
+    finally:
+        harness.close()

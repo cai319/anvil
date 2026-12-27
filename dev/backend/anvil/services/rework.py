@@ -1601,21 +1601,15 @@ def start_attempts(
     request_id = wf.get("request_id")
     chosen_starter = starter or _starter_for(
         conn, wid, str(packet["packet_id"]), request_id)
-    if dispatch_plan.dispatch_mode() == dispatch_plan.MODE_LEGACY:
-        # Legacy mode fallback: still create a fresh handoff Attempt for each
-        # pending target through workflow_execution.advance.
-        from . import workflow as wf_service
-        result = wf_service.advance(conn, wid, starter=chosen_starter)
-        started = list(result.get("started") or [])
-        deferred = [t["slice_id"] for t in targets
-                    if str(t.get("slice_id")) not in started]
-    else:
-        plan = dispatch_plan.build_plan(conn, wid, now=stamp)
-        committed = dispatch_plan.commit_plan(
-            conn, plan, starter=chosen_starter, commit=True, now=stamp)
-        started = list(committed.get("started") or [])
-        deferred = [t["slice_id"] for t in targets
-                    if str(t.get("slice_id")) not in started]
+    # Like evidence remediation, a packet owns only its target Slices.
+    # Ordinary advance (including the legacy path) can start unrelated work
+    # with this packet's starter, or consume the target's last role slot.
+    plan = dispatch_plan.build_plan(
+        conn, wid, now=stamp, target_ids={str(t["slice_id"]) for t in targets})
+    committed = dispatch_plan.commit_plan(
+        conn, plan, starter=chosen_starter, commit=True, now=stamp)
+    started = committed["started"]
+    deferred = [t["slice_id"] for t in targets if str(t["slice_id"]) not in started]
     attempts: dict[str, str | None] = {}
     for target in targets:
         sid = str(target.get("slice_id") or "")
