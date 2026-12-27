@@ -205,3 +205,59 @@ def test_template_risk_controls_survive_compilation_and_approval(conn):
     board.approve(conn, [draft["id"]])
     row = conn.execute("SELECT instructions FROM workflow_steps WHERE step_id='S1'").fetchone()
     assert row["instructions"].count("[R1] 超时") == 1
+
+
+def _summary_template():
+    slots, mapping = _template_slots()
+    def step(name, *deps, kind="flat"):
+        return dict(step_id=name, kind=kind, meeple_slot="meeple_impl",
+                    title=name, depends_on=list(deps), subagent_hint=False)
+    def loop(name):
+        return dict(step_id=name, kind="loop", title=name, depends_on=["P"],
+                    split_plan_producer_step_id="P",
+                    loop=dict(loop_key=name, loop_kind="delivery", body=[
+                        dict(logical_step_id="make", kind="task", meeple_slot="meeple_impl",
+                             title="make", subagent_hint=False),
+                        dict(logical_step_id="verify", kind="task", meeple_slot="meeple_verify",
+                             title="verify", depends_on=["make"], subagent_hint=False)]))
+    return dict(schema_version=2, meeple_slots=slots, meeple_role_binding=mapping,
+                steps=[step("P", kind="split_plan"), loop("A"), loop("B"),
+                       step("afterA", "A"), step("summary", "P", "afterA")])
+
+
+def test_declared_summary_must_wait_for_all_required_loops_without_rewriting_graph():
+    tree = _summary_template()
+    summary = tree["steps"][-1]
+    # A plan-only reader is legal without an explicit delivery contract.
+    assert not [i for i in template_v2.validate_template_v2(tree) if i["severity"] == "error"]
+    summary["aggregate_loop_ids"] = ["A", "B"]
+    with pytest.raises(ConflictError, match="summary.*B"):
+        template_v2.compile_template_v2(tree, tree["meeple_role_binding"])
+    assert summary["depends_on"] == ["P", "afterA"]
+    summary["depends_on"].append("B")
+    out = template_v2.compile_template_v2(tree, tree["meeple_role_binding"])
+    assert out["steps"][-1]["depends_on"] == ["P", "afterA", "B"]
+
+
+@pytest.mark.parametrize("ids", [[], None, ["A", "A"], ["P"], ["unknown"], "A", [{}]])
+def test_declared_summary_rejects_unknown_or_ambiguous_loops(ids):
+    tree = _summary_template()
+    tree["steps"][-1]["aggregate_loop_ids"] = ids
+    assert "invalid_aggregate_loops" in {
+        issue["code"] for issue in template_v2.validate_template_v2(tree)}
+
+
+def test_sparse_brief_positions_never_point_to_the_next_criterion():
+    from anvil.services.workflow_definition.validate import expand_brief_refs
+    brief = {"acceptance": ["登录", {}, {"criterion": "重连"}]}
+    def resolve(position):
+        tree = {"steps": [{"id": "check", "brief_refs": [position]}]}
+        return expand_brief_refs(None, None, tree, brief=brief, strict_text=True)
+    with pytest.raises(ConflictError, match="brief_refs"):
+        resolve(2)
+    assert resolve(3)["steps"][0]["acceptance"] == ["重连"]
+    assert resolve("０３")["steps"][0]["acceptance"] == ["重连"]
+    assert resolve("۰۱")["steps"][0]["acceptance"] == ["登录"]
+    for invalid in ("²", "9" * 5000):
+        with pytest.raises(ConflictError, match="brief_refs"):
+            resolve(invalid)

@@ -343,6 +343,25 @@ def validate_template_v2(definition: dict) -> list[dict]:
                 f"步骤 {sid} 不得包含 default_role/bound_role；默认绑定只能写在 Meeple slot",
                 node_id=sid))
         kind = str(raw.get("kind") or "flat")
+        if "aggregate_loop_ids" in raw:
+            # An explicit summary must wait for every named delivery, including
+            # transitively. Never add edges to ordinary plan-only readers.
+            targets = raw["aggregate_loop_ids"]
+            if (kind not in ("flat", "decision") or not isinstance(targets, list)
+                    or not targets or any(not isinstance(t, str) or
+                        step_nodes.get(t, {}).get("kind") != "loop" for t in targets)
+                    or len(set(targets)) != len(targets)):
+                issues.append(_issue(
+                    "error", "invalid_aggregate_loops",
+                    f"步骤 {sid} 的 aggregate_loop_ids 必须在普通或决策步骤上列出不重复的 Loop ID",
+                    node_id=sid))
+            else:
+                missing = set(targets) - _ancestors(step_deps, sid)
+                if missing:
+                    issues.append(_issue(
+                        "error", "missing_aggregate_dependency",
+                        f"步骤 {sid} 汇总前必须通过 depends_on 等待 Loop {', '.join(sorted(missing))}",
+                        node_id=sid))
         if kind not in STEP_KINDS:
             issues.append(_issue("error", "invalid_step_kind",
                                  f"步骤 {sid} 的 kind 非法: {kind}", node_id=sid))
