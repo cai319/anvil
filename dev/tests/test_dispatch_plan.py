@@ -880,3 +880,116 @@ def test_missing_schedule_marker_forces_fresh_plan_before_dispatch(tmp_path, mon
         assert conn.execute("SELECT role_slug FROM runs WHERE workflow_id=?", (wid,)).fetchone()[0] == "tester"
     finally:
         harness.close()
+
+
+@pytest.mark.parametrize("other_role", ["developer", "tester"])
+def test_commit_checks_cross_workflow_capacity_without_blocking_free_roles(
+        tmp_path, monkeypatch, other_role):
+    harness = ScenarioHarness(tmp_path, monkeypatch)
+    try:
+        conn = harness.conn
+        a = harness.create_workflow(harness.create_task("T-A"), {"steps": [
+            {"id": "A", "title": "first", "role": "developer"}]})["id"]
+        b = harness.create_workflow(harness.create_task("T-B"), {"steps": [
+            {"id": "B", "title": "second", "role": other_role}]})["id"]
+        plans = [dispatch_plan.build_plan(conn, wid) for wid in (a, b)]
+        assert all(len(p["dispatches"]) == 1 for p in plans)
+        first = dispatch_plan.commit_plan(conn, plans[0], starter=harness.executor._starter_for(conn, a))
+        assert first["started"] == ["A"]
+        second = dispatch_plan.commit_plan(conn, plans[1], starter=harness.executor._starter_for(conn, b))
+        if other_role == "developer":
+            assert second["note"] == "stale_capacity"
+            assert second["skipped"] == ["B"] and not second["changed"]
+            assert not leases.for_workflow(conn, b)
+            assert not conn.execute("SELECT 1 FROM runs WHERE workflow_id=?", (b,)).fetchone()
+        else:
+            assert second["started"] == ["B"]
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("change", [
+    "freeze", "max_parallel_system", "max_parallel_runtime", "role_limit",
+    "disabled", "deleted", "runtime",
+])
+def test_commit_rejects_entire_batch_after_governance_change(tmp_path, monkeypatch, change):
+    harness = ScenarioHarness(tmp_path, monkeypatch)
+    try:
+        conn = harness.conn
+        _set_role_concurrency(conn, "developer", 2)
+        second_role = "developer"
+        if change == "max_parallel_runtime":
+            # Distinct roles consume slots from the same runtime.
+            second_role = "tester"
+            conn.execute(
+                "UPDATE roles SET definition_json=json_set(definition_json,'$.runtime',"
+                "(SELECT json_extract(definition_json,'$.runtime') FROM roles "
+                "WHERE slug='developer')) WHERE slug='tester'")
+            conn.commit()
+        wid = harness.create_workflow(harness.create_task(), {"steps": [
+            {"id": "D1", "title": "first", "role": "developer"},
+            {"id": "D2", "title": "second", "role": second_role},
+        ]})["id"]
+        plan = dispatch_plan.build_plan(conn, wid)
+        assert len(plan["dispatches"]) == 2
+        conn.commit()
+        with sqlite3.connect(harness.db_path) as writer:
+            if change == "disabled":
+                writer.execute("UPDATE roles SET enabled=0 WHERE slug='developer'")
+            elif change == "deleted":
+                writer.execute("DELETE FROM roles WHERE slug='developer'")
+            elif change in ("runtime", "role_limit"):
+                key, value = ("$.runtime", "other") if change == "runtime" else ("$.concurrency.max_parallel", 1)
+                writer.execute("UPDATE roles SET definition_json=json_set(definition_json,?,?) "
+                               "WHERE slug='developer'", (key, value))
+            else:
+                writer.execute("INSERT INTO settings(key,value,updated_at) VALUES (?,'1','2026-01-01') "
+                               "ON CONFLICT(key) DO UPDATE SET value='1'", (change,))
+        calls = []
+        counter = _QueryCounter(conn)
+        result = dispatch_plan.commit_plan(counter, plan, starter=lambda *args: calls.append(args))
+        assert not calls and result["note"] == "stale_capacity"
+        # One version check and at most four shared capacity reads per batch.
+        assert sum(q.startswith("SELECT") for q in counter.queries) <= 5
+        assert result["skipped"] == ["D1", "D2"] and not result["changed"]
+        assert not leases.for_workflow(conn, wid) and not conn.in_transaction
+        assert _statuses(conn, wid) == {"D1": "pending", "D2": "pending"}
+        if change == "freeze":
+            frozen = dispatch_plan.build_plan(conn, wid)
+            assert not frozen["dispatches"]
+            # A pure deferral may still publish its governance observation.
+            replay = dispatch_plan.commit_plan(conn, frozen)
+            assert replay.get("note") != "stale_capacity"
+            conn.execute("UPDATE settings SET value='0' WHERE key='freeze'")
+            conn.commit()
+            assert harness.advance(wid)["started"] == ["D1", "D2"]
+    finally:
+        harness.close()
+
+
+def test_commit_capacity_read_errors_fail_closed_and_keep_caller_transaction(tmp_path, monkeypatch):
+    class Unavailable(_QueryCounter):
+        def execute(self, sql, *args, **kwargs):
+            if "FROM settings" in sql:
+                raise sqlite3.OperationalError("cannot read settings")
+            return super().execute(sql, *args, **kwargs)
+
+    harness = ScenarioHarness(tmp_path, monkeypatch)
+    try:
+        conn = harness.conn
+        wid = harness.create_workflow(harness.create_task(), {"steps": [
+            {"id": "S", "title": "work", "role": "developer"}]})["id"]
+        plan = dispatch_plan.build_plan(conn, wid)
+        conn.execute("INSERT INTO settings(key,value,updated_at) VALUES ('freeze','1','2026-01-01') "
+                     "ON CONFLICT(key) DO UPDATE SET value='1'")
+        with pytest.raises(sqlite3.OperationalError, match="cannot read settings"):
+            dispatch_plan.commit_plan(Unavailable(conn), plan, commit=False)
+        for commit in (False, True):
+            result = dispatch_plan.commit_plan(conn, plan, commit=commit)
+            assert result["note"] == "stale_capacity" and conn.in_transaction
+        assert conn.execute("SELECT value FROM settings WHERE key='freeze'").fetchone()[0] == "1"
+        assert not leases.for_workflow(conn, wid)
+        conn.rollback()
+        assert harness.advance(wid)["started"] == ["S"]
+    finally:
+        harness.close()
