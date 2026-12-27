@@ -1152,15 +1152,6 @@ def _verify_candidates(conn: sqlite3.Connection, *,
     return [dict(row)] if row is not None else []
 
 
-def _agent_evidence(conn: sqlite3.Connection, *,
-                    workflow_id: str | None,
-                    slice_id: str | None) -> list[dict]:
-    if not slice_id:
-        return []
-    return _agent_evidence_batch(
-        conn, workflow_id=workflow_id, slice_ids=[slice_id]).get(slice_id, [])
-
-
 def _agent_evidence_batch(conn: sqlite3.Connection, *,
                           workflow_id: str | None,
                           slice_ids, per_slice_limit: int = 10
@@ -1310,15 +1301,6 @@ def _transitive_upstream_slice_ids(
             if dep not in seen and dep != own:
                 queue.append(dep)
     return out
-
-
-def _dependency_satisfied(dep: dict) -> bool:
-    if dep.get("missing"):
-        return False
-    status = str(dep.get("status") or "")
-    if status in ("approved", "done", "skipped", "completed"):
-        return True
-    return dep.get("run") is not None
 
 
 # ---- 区块构建 -------------------------------------------------------------

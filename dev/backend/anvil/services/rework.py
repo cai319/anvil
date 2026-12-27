@@ -1449,14 +1449,6 @@ def _clear_slice_sessions(
         }, now=now)
 
 
-def _slice_completed_at(conn: sqlite3.Connection, wid: str,
-                        sid: str) -> str | None:
-    row = _slice_row(conn, wid, sid)
-    if not row:
-        return None
-    return row.get("ended_at") or row.get("updated_at")
-
-
 def requeue_targets(
     conn: sqlite3.Connection,
     packet: dict,

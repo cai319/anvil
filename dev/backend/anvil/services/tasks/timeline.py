@@ -75,25 +75,6 @@ def _resolve_mention_payload(payload: dict,
     return _enrich_mention_payload(payload, clarification_status)
 
 
-def _delivery_states_by_activity(
-        conn: sqlite3.Connection, tid: str) -> dict[int, dict[str, str]]:
-    """每收件人投递状态（读模型），按 activity 分组、一次查询取回。
-
-    会话卡片用它显示未送达标记；历史数据没有 delivery 行时返回空映射，
-    前端因此保持旧渲染、不自行推断状态。
-    """
-    rows = conn.execute(
-        "SELECT d.activity_id, d.role_slug, d.state "
-        "FROM mention_deliveries d JOIN activities a ON a.id=d.activity_id "
-        "WHERE a.task_id=? AND a.kind='mention'", (tid,)
-    ).fetchall()
-    grouped: dict[int, dict[str, str]] = {}
-    for row in rows:
-        grouped.setdefault(int(row["activity_id"]), {})[
-            str(row["role_slug"])] = str(row["state"])
-    return grouped
-
-
 def _parse_reply_to(raw_parent) -> int | None:
     try:
         return int(str(raw_parent).strip()) if raw_parent is not None else None
@@ -182,15 +163,6 @@ def _mention_thread_index_for(
                         payloads[parent_id].get("thread_id") or parent_id)
         index[activity_id] = {"thread_id": thread_id, "reply_to": reply_to}
     return index
-
-
-def _mention_thread_index(conn: sqlite3.Connection, tid: str) -> dict[int, dict]:
-    """Resolve every mention's thread link (compatibility/read helper)."""
-    rows = conn.execute(
-        "SELECT id, payload_json FROM activities "
-        "WHERE task_id=? AND kind='mention'", (tid,)).fetchall()
-    payloads = {int(r["id"]): jloads(r["payload_json"], {}) for r in rows}
-    return _mention_thread_index_for(conn, tid, payloads)
 
 
 def _mention_delivery_read_model(
