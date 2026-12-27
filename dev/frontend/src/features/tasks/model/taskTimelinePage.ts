@@ -62,21 +62,11 @@ export function applyLatestTimelinePage(
   page: TimelinePage,
 ): TimelinePageState {
   const incoming = [...page.items].sort(compareTimelineEvents);
-  if (!state.loadedEarlier) {
+  if (!state.loadedEarlier || !page.has_more) {
     return {
       events: incoming,
       nextCursor: page.has_more ? page.next_cursor : null,
       hasMore: page.has_more,
-      loadedEarlier: false,
-    };
-  }
-  if (!page.has_more) {
-    // The latest page now covers the whole history; earlier pages are no
-    // longer needed (and any leftovers are duplicates of this page).
-    return {
-      events: incoming,
-      nextCursor: null,
-      hasMore: false,
       loadedEarlier: false,
     };
   }
@@ -88,13 +78,40 @@ export function applyLatestTimelinePage(
   };
 }
 
+// A projected edit can change the entire payload, including delivery state.
+// Only the server can tell us the new row. It cannot change the message identity.
+function replaceMentions(
+  events: TimelineEvent[], replacements: Iterable<TimelineEvent>,
+): TimelineEvent[] {
+  let next = events;
+  for (const row of replacements) {
+    if (row.kind !== "mention" || !row.task_id) continue;
+    // Both the merged timeline and earlier pages are chronological. Locate
+    // the original without re-indexing the entire history for each delta.
+    let lo = 0, hi = next.length;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (compareTimelineEvents(next[mid], row) < 0) lo = mid + 1;
+      else hi = mid;
+    }
+    const original = next[lo];
+    if (original?.key !== row.key || original.ts !== row.ts ||
+        original.kind !== "mention" || original.task_id !== row.task_id ||
+        JSON.stringify(original) === JSON.stringify(row)) continue;
+    if (next === events) next = events.slice();
+    next[lo] = row;
+  }
+  return next;
+}
+
 /** Apply an older page fetched via the cursor. */
 export function applyEarlierTimelinePage(
   state: TimelinePageState,
   page: TimelinePage,
+  concurrentEdits: Iterable<TimelineEvent> = [],
 ): TimelinePageState {
   return {
-    events: mergeTimelineEvents(page.items, state.events),
+    events: mergeTimelineEvents(replaceMentions(page.items, concurrentEdits), state.events),
     nextCursor: page.has_more ? page.next_cursor : null,
     hasMore: page.has_more,
     loadedEarlier: true,
@@ -119,8 +136,13 @@ export function applyTimelineDeltaPage(
   state: TimelinePageState,
   page: TimelinePage,
 ): TimelinePageState {
-  if (!page.items.length) return state;
-  return { ...state, events: mergeTimelineEvents(state.events, page.items) };
+  const merged = page.items.length ? mergeTimelineEvents(state.events, page.items) : state.events;
+  const events = replaceMentions(merged, page.replacements ?? []);
+  if (events === state.events) return state;
+  if (events.length === state.events.length && events.every((row, i) =>
+    row === state.events[i] || JSON.stringify(row) === JSON.stringify(state.events[i]),
+  )) return state;
+  return { ...state, events };
 }
 
 export interface TimelineRenderWindow {

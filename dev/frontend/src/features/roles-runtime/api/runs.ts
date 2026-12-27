@@ -8,7 +8,7 @@ export type Run = Required<Schemas["RunOut"]>;
 export type RunSummary = Required<Schemas["RunSummaryOut"]>;
 
 export type TimelineEvent = Schemas["TimelineEventOut"];
-export type TimelinePage = Required<Schemas["TimelinePageOut"]>;
+export type TimelinePage = Schemas["TimelinePageOut"] & { next_cursor: string | null };
 
 type ContextManifestBlock = Required<Schemas["ContextManifestBlockOut"]>;
 
