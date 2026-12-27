@@ -1561,21 +1561,36 @@ def requeue_targets(
     }
 
 
-def _starter_for(
-    conn: sqlite3.Connection, wid: str, packet_id: str,
-    request_id: str | None = None,
-):
+def workflow_starter(conn: sqlite3.Connection, wid: str, request_id: str | None,
+                     *, expected_packet: str | None = None):
+    """Use the pending packet even when the scheduler resumes a deferred target."""
     from . import runs as runs_service
 
     def starter(role, task_id, prompt, step, commit=True):
-        slice_id = str(step.get("slice_id") or step.get("step_id") or "")
-        return runs_service.create_run(
-            conn, role, task_id, prompt=prompt, step_id=slice_id,
-            workflow_id=wid, slice_key=step.get("cycle_key"),
-            stage=step.get("stage"), origin="rework",
-            request_id=request_id, commit=commit,
-            rework_packet_id=packet_id,
-            requested_session_mode=FRESH_WITH_HANDOFF)
+        sid = str(step.get("slice_id") or step.get("step_id") or "")
+        pending = conn.execute(
+            "SELECT t.packet_id FROM rework_packet_targets t JOIN rework_packets p "
+            "ON p.packet_id=t.packet_id AND p.task_id=t.task_id AND p.workflow_id=t.workflow_id "
+            "WHERE t.workflow_id=? AND t.slice_id=? AND t.task_id=? "
+            "AND t.status='pending' AND p.status='open' ORDER BY t.created_at DESC LIMIT 1",
+            (wid, sid, task_id)).fetchone()
+        packet_id = pending["packet_id"] if pending else None
+        if expected_packet is not None and packet_id != expected_packet:
+            raise ConflictError("rework target no longer belongs to the requested packet")
+        run = runs_service.create_run(
+            conn, role, task_id, prompt=prompt, step_id=sid, workflow_id=wid,
+            slice_key=step.get("cycle_key"), stage=step.get("stage"),
+            origin="rework" if packet_id else "step", request_id=request_id,
+            commit=commit and not packet_id, rework_packet_id=packet_id,
+            requested_session_mode=FRESH_WITH_HANDOFF if packet_id else None)
+        if packet_id:
+            conn.execute(
+                "UPDATE rework_packet_targets SET attempt_run_id=?, status='dispatched', "
+                "updated_at=? WHERE packet_id=? AND slice_id=? AND status='pending'",
+                (run["id"], now_iso(), packet_id, sid))
+            if commit:
+                conn.commit()
+        return run
     return starter
 
 
@@ -1597,34 +1612,44 @@ def start_attempts(
     if wf is None or str(wf.get("status") or "") != "running":
         return {"started": [], "deferred": [t.get("slice_id") for t in targets],
                 "attempts": {}}
+    # Keep Run creation, target binding and audit indivisible. A caller's
+    # existing transaction must remain open even after a successful dispatch.
+    from . import runs
+    with runs.session_transaction(conn) if conn.in_transaction else conn:
+        return _dispatch_targets(conn, wf, packet, targets, stamp, starter)
+
+
+def _dispatch_targets(conn, wf, packet, targets, stamp, starter):
     from . import dispatch_plan
-    request_id = wf.get("request_id")
-    chosen_starter = starter or _starter_for(
-        conn, wid, str(packet["packet_id"]), request_id)
-    # Like evidence remediation, a packet owns only its target Slices.
-    # Ordinary advance (including the legacy path) can start unrelated work
-    # with this packet's starter, or consume the target's last role slot.
-    plan = dispatch_plan.build_plan(
-        conn, wid, now=stamp, target_ids={str(t["slice_id"]) for t in targets})
-    committed = dispatch_plan.commit_plan(
-        conn, plan, starter=chosen_starter, commit=True, now=stamp)
+    wid = packet["workflow_id"]
+    packet_id = str(packet["packet_id"])
+    chosen_starter = starter or workflow_starter(
+        conn, wid, wf.get("request_id"), expected_packet=packet_id)
+    # Never spend target capacity on unrelated Slices. A lost marker or a
+    # competing update invalidates the whole plan. Rebuild once under writer.
+    target_ids = {str(t["slice_id"]) for t in targets}
+    for attempt in range(2):
+        if attempt and not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        plan = dispatch_plan.build_plan(conn, wid, now=stamp, target_ids=target_ids)
+        committed = dispatch_plan.commit_plan(
+            conn, plan, starter=chosen_starter, commit=False, now=stamp)
+        if committed.get("note") not in ("stale_plan", "schedule_repaired", "stale_capacity"):
+            break
     started = committed["started"]
     deferred = [t["slice_id"] for t in targets if str(t["slice_id"]) not in started]
-    attempts: dict[str, str | None] = {}
-    for target in targets:
-        sid = str(target.get("slice_id") or "")
-        row = _slice_row(conn, wid, sid)
-        run_id = str(row.get("run_id") or "") if row else ""
-        attempts[sid] = run_id or None
-        try:
-            conn.execute(
-                "UPDATE rework_packet_targets SET attempt_run_id=?, "
-                "status=?, updated_at=? WHERE packet_id=? AND slice_id=?",
-                (run_id or None, "dispatched" if run_id else "pending",
-                 stamp, packet["packet_id"], sid))
-        except sqlite3.OperationalError:
-            pass
-    conn.commit()
+    # A different starter may have won. Only accept this packet's own
+    # persisted bindings, never an arbitrary Run currently on the Slice.
+    bindings = dict(conn.execute(
+        "SELECT t.slice_id, r.id FROM rework_packet_targets t JOIN runs r "
+        "ON r.id=t.attempt_run_id AND r.rework_packet_id=t.packet_id "
+        "AND r.workflow_id=t.workflow_id AND r.step_id=t.slice_id AND r.task_id=t.task_id "
+        "WHERE t.packet_id=? AND t.workflow_id=? AND t.status='dispatched'",
+        (packet_id, wid)))
+    if starter:
+        for sid in started:
+            bindings[sid] = (_slice_row(conn, wid, sid) or {}).get("run_id")
+    attempts = {sid: bindings.get(sid) for sid in sorted(target_ids)}
     from . import ledger
     ledger.emit_audit(
         conn, role_slug=packet.get("created_by"), task_id=packet.get("task_id"),
@@ -1638,7 +1663,6 @@ def start_attempts(
             "attempts": attempts,
             "requested_session_mode": FRESH_WITH_HANDOFF,
         }, now=stamp)
-    conn.commit()
     return {"started": started, "deferred": deferred, "attempts": attempts}
 
 
