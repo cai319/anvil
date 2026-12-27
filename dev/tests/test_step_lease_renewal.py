@@ -151,3 +151,133 @@ def test_expired_candidates_respect_slice_precedence_and_ignore_history(tmp_path
         assert canonical_steps.expired_lease_steps(conn) == []
     finally:
         conn.close()
+
+
+def test_renewal_reads_are_bounded_and_only_live_owners_renew(tmp_path):
+    from anvil.db import connect
+
+    conn = connect(str(tmp_path / "lease-batch.db"))
+    try:
+        stamp = now_iso()
+        for i in range(72):
+            wid, rid, lid = f"W{i}", f"R{i}", f"L{i}"
+            status = "failed" if i == 1 else "suspended" if i % 2 else "running"
+            conn.execute("INSERT INTO runs(id,role_slug,status) VALUES (?,'dev',?)", (rid, status))
+            conn.execute(
+                "INSERT INTO leases(id,resource_type,resource_key,holder,run_id,fence,status,"
+                "acquired_at,expires_at) VALUES (?,'step',?,?,?,?,'active',?,'2099-01-01')",
+                (lid, wid + ":S", "qa" if i == 2 else "dev", "old" if i == 3 else rid,
+                 2 if i == 4 else 1, stamp))
+            if i % 3 != 2:
+                conn.execute(
+                    "INSERT INTO workflow_steps(workflow_id,step_id,title,role_slug,"
+                    "status,run_id,lease_id,fence_token,updated_at) "
+                    "VALUES (?,'S','step','dev','running',?,?,1,?)", (wid, rid, lid, stamp))
+            if i % 3 != 1:
+                conn.execute(
+                    "INSERT INTO workflow_slices(id,workflow_id,slice_id,step_id,slice_kind,"
+                    "title,role_slug,status,run_id,lease_id,fence_token,created_at,updated_at) "
+                    "VALUES (?,?,'S','S','loop_slice','s','dev',?,?,?,1,?,?)",
+                    (wid, wid, "approved" if i == 6 else "running", rid, lid, stamp, stamp))
+        conn.commit()
+        trace = []
+        conn.set_trace_callback(trace.append)
+        Scheduler("", None, daemon=None)._renew_step_leases(conn, stall_gap=None)
+        conn.set_trace_callback(None)
+        renewed = {r[0] for r in conn.execute("SELECT id FROM leases WHERE renewed_at IS NOT NULL")}
+        assert renewed == {f"L{i}" for i in range(72) if i not in {1, 2, 3, 4, 6}}
+        assert len([s for s in trace if s.lstrip().upper().startswith(("SELECT", "WITH"))]) <= 2
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("change", [
+    "UPDATE leases SET holder='other'",
+    "UPDATE leases SET fence=fence+1",
+    "UPDATE leases SET status='released'",
+    "UPDATE leases SET run_id='other'",
+    "UPDATE workflow_slices SET lease_id=NULL",
+    "UPDATE runs SET status='completed'",
+    "UPDATE leases SET expires_at='2000-01-01'",
+])
+def test_renewal_rechecks_after_waiting_for_writer(tmp_path, monkeypatch, change):
+    env, conn, wid, step = _running_step(tmp_path, monkeypatch)
+    other = open_conn(env["db_path"], pooled=False)
+    try:
+        conn.execute("UPDATE leases SET renewed_at=NULL WHERE id=?", (step["lease_id"],))
+        conn.commit()
+        other.execute("BEGIN IMMEDIATE")
+        other.execute(change)
+        # The pending change becomes visible only as the scheduler takes the write lock.
+        def release_writer(sql):
+            if sql.lstrip().upper().startswith("BEGIN"):
+                other.commit()
+        conn.set_trace_callback(release_writer)
+        Scheduler(env["db_path"], env["orch"])._renew_step_leases(conn, stall_gap=None)
+        assert not other.in_transaction
+        lease = conn.execute("SELECT * FROM leases WHERE id=?", (step["lease_id"],)).fetchone()
+        assert lease["renewed_at"] is None
+        if "expires_at" in change:
+            assert lease["status"] == "expired"
+    finally:
+        other.close()
+        conn.close()
+
+
+def test_stall_probe_cannot_reconcile_a_replaced_native_session(tmp_path, monkeypatch):
+    env, conn, _, step = _running_step(tmp_path, monkeypatch)
+    other = open_conn(env["db_path"], pooled=False)
+    try:
+        conn.execute("UPDATE runs SET native_session_id='rs:dev'")
+        conn.execute("UPDATE leases SET expires_at='2000-01-01', renewed_at=NULL")
+        conn.commit()
+        sched = Scheduler(env["db_path"], env["orch"])
+
+        def probe(run, **kw):
+            assert not conn.in_transaction
+            other.execute("UPDATE runs SET native_session_id='rs:other'")
+            other.commit()
+            return True
+
+        monkeypatch.setattr(sched, "_run_process_alive_for_renew", probe)
+        sched._renew_step_leases(conn, stall_gap=sched._stall_gap_threshold())
+        row = conn.execute("SELECT status, renewed_at FROM leases WHERE id=?",
+                           (step["lease_id"],)).fetchone()
+        assert tuple(row) == ("expired", None)
+    finally:
+        other.close()
+        conn.close()
+
+
+def test_renewal_takes_no_write_lock_without_live_candidates(tmp_path, monkeypatch):
+    env, conn, _, _ = _running_step(tmp_path, monkeypatch)
+    other = open_conn(env["db_path"], pooled=False)
+    try:
+        conn.execute("UPDATE runs SET status='completed'")
+        conn.commit()
+        conn.execute("PRAGMA busy_timeout=1")
+        other.execute("BEGIN IMMEDIATE")
+        Scheduler(env["db_path"], env["orch"])._renew_step_leases(conn, stall_gap=None)
+        assert not conn.in_transaction
+    finally:
+        other.close()
+        conn.close()
+
+
+def test_renewal_preserves_callers_transaction(tmp_path, monkeypatch):
+    env, conn, _, step = _running_step(tmp_path, monkeypatch)
+    try:
+        before = tuple(conn.execute("SELECT renewed_at,expires_at FROM leases WHERE id=?",
+                                    (step["lease_id"],)).fetchone())
+        conn.execute("UPDATE tasks SET title='uncommitted' WHERE id='T-LEASE'")
+        conn.execute("UPDATE leases SET renewed_at=NULL WHERE id=?", (step["lease_id"],))
+        Scheduler(env["db_path"], env["orch"])._renew_step_leases(conn, stall_gap=None)
+        assert conn.in_transaction
+        assert conn.execute("SELECT renewed_at FROM leases WHERE id=?",
+                            (step["lease_id"],)).fetchone()[0]
+        conn.rollback()
+        assert conn.execute("SELECT title FROM tasks WHERE id='T-LEASE'").fetchone()[0] == "t"
+        assert tuple(conn.execute("SELECT renewed_at,expires_at FROM leases WHERE id=?",
+                                  (step["lease_id"],)).fetchone()) == before
+    finally:
+        conn.close()

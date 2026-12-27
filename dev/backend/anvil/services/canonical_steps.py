@@ -162,20 +162,48 @@ def get_step_row(conn: sqlite3.Connection, workflow_id: str,
     return _normalize_legacy(row) if row is not None else None
 
 
+_LEASED_STEPS = """
+    WITH candidates AS (
+        SELECT workflow_id, slice_id AS step_id, lease_id, run_id, role_slug, fence_token,
+               0 AS source, rowid AS seq FROM workflow_slices
+         WHERE status='running' AND slice_kind IS NOT 'loop_header' AND lease_id IS NOT NULL
+        UNION ALL
+        SELECT workflow_id, step_id, lease_id, run_id, role_slug, fence_token,
+               1, rowid FROM workflow_steps s
+         WHERE status='running' AND slice_kind IS NOT 'loop_header' AND lease_id IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM workflow_slices c
+                            WHERE c.workflow_id=s.workflow_id AND c.slice_id=s.step_id
+                              AND c.slice_kind IS NOT 'loop_header'))
+"""
+
+
+# Keep the candidate set as the outer loop even with a long expired history.
+_RENEWAL_BINDINGS = """
+      FROM candidates c CROSS JOIN runs r ON r.id=c.run_id
+      CROSS JOIN leases l ON l.id=c.lease_id
+     WHERE c.workflow_id<>'' AND c.step_id<>'' AND c.lease_id<>'' AND c.run_id<>''
+       AND r.status IN ('running','suspended')"""
+_RENEWAL_PROBE = _LEASED_STEPS + "SELECT 1" + _RENEWAL_BINDINGS + " AND l.status='active' LIMIT 1"
+_RENEWAL_ROWS = _LEASED_STEPS + """
+    SELECT c.workflow_id, c.step_id, c.role_slug AS owner, c.fence_token,
+           c.run_id AS step_run_id, r.role_slug, r.native_session_id,
+           l.id, l.holder, l.run_id, l.fence, l.resource_key, l.resource_type,
+           l.status, l.expires_at""" + _RENEWAL_BINDINGS
+
+
+def renewal_rows(conn: sqlite3.Connection, *, stalled: bool, probe: bool = False):
+    """Read the current Run and lease together, in the old per-workflow order."""
+    if probe:
+        return conn.execute(_RENEWAL_PROBE).fetchall()
+    statuses = " AND l.status IN ('active','expired')" if stalled else " AND l.status='active'"
+    return conn.execute(_RENEWAL_ROWS + statuses + " ORDER BY c.workflow_id, c.source, c.seq").fetchall()
+
+
 def expired_lease_steps(conn: sqlite3.Connection) -> list[tuple[str, str]]:
     """Snapshot affected identities before fail_step mutates the workflow."""
     if not conn.execute("SELECT 1 FROM leases WHERE status='expired' LIMIT 1").fetchone():
         return []
-    rows = conn.execute("""
-        WITH candidates AS (
-            SELECT workflow_id, slice_id AS step_id, lease_id FROM workflow_slices
-             WHERE status='running' AND slice_kind IS NOT 'loop_header' AND lease_id IS NOT NULL
-            UNION ALL
-            SELECT workflow_id, step_id, lease_id FROM workflow_steps s
-             WHERE status='running' AND slice_kind IS NOT 'loop_header' AND lease_id IS NOT NULL
-               AND NOT EXISTS (SELECT 1 FROM workflow_slices c
-                                WHERE c.workflow_id=s.workflow_id AND c.slice_id=s.step_id
-                                  AND c.slice_kind IS NOT 'loop_header'))
+    rows = conn.execute(_LEASED_STEPS + """
         SELECT workflow_id, step_id FROM candidates
          WHERE workflow_id<>'' AND step_id<>'' AND EXISTS (
             SELECT 1 FROM leases l WHERE l.id=candidates.lease_id AND l.status='expired')""")
@@ -288,7 +316,7 @@ def has_active_run(conn: sqlite3.Connection, workflow_id: str,
 
 
 __all__ = [
-    "RUN_BINDING_JOINS", "owns_running_slice", "expired_lease_steps",
+    "RUN_BINDING_JOINS", "owns_running_slice", "expired_lease_steps", "renewal_rows",
     "HUMAN_GATE_KINDS", "get_step_row", "has_active_run", "is_human_gate",
     "load_step_rows", "workflow_ids_for_steps", "workflow_row",
 ]
