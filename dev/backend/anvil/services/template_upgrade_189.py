@@ -117,7 +117,17 @@ def _preview(source: dict) -> dict[str, int]:
         after = templates.compile_definition(candidate, {})
         counts = Counter(recompiled=1)
 
+        def comparable(node):
+            # The v1 compiler can leave reviewer slots on logical steps.
+            reviewers = {node[k] for k in ("reviewer", "verifier", "reviewer_role", "verifier_role")
+                         if node.get(k)}
+            reviewers.update(mapping.get(node[k]) for k in ("reviewer_slot", "verifier_slot")
+                             if node.get(k))
+            return {**node, **evidence_contract.canonical_contract_fields(node),
+                    "role": node.get("role") or node.get("role_slug"), "reviewer": reviewers}
+
         def compare(old, new, prefix=""):
+            old, new = comparable(old), comparable(new)
             for field in ("id", "role", "reviewer", "depends_on", "on_reject", "max_rework",
                           "gate", "cycles", "concurrency", "loop_key", "entry", "acceptance",
                           "contract", "evidence_contract", "verification_contract",
@@ -139,6 +149,14 @@ def _preview(source: dict) -> dict[str, int]:
                 compare(old.get("loop") or {}, new.get("loop") or {}, "loop_")
 
         compare(before, after)
+        # The legacy top-level loop becomes an appended step. Its phase names
+        # become logical step IDs, outside the positional comparison above.
+        if before.get("loop"):
+            body = {step["id"]: step for step in after["steps"][-1]["loop"]["body"]}
+            for phase in templates.LOOP_PHASES:
+                spec = before["loop"].get(phase)
+                if isinstance(spec, dict):
+                    compare({"id": phase, **spec}, body.get(phase, {}))
         return dict(counts)
     except _INVALID:
         return {"cannot_recompile": 1}

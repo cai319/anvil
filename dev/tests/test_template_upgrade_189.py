@@ -338,3 +338,46 @@ def test_structural_preview_exposes_policy_loss_and_never_guesses_roles(conn):
                          "changed_verification": 1, "changed_contract": 1}
     slot["bound_role"] = "private-other"
     assert preview() == {"role_mapping_unresolved": 1}
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_preview_compares_legacy_phases_and_nested_reviewers_without_granting_roles(conn, legacy):
+    tid = create(conn)
+    source = {
+        "schema_version": 1,
+        "role_slots": [{"key": "role_dev", "role": "dev", "label": "Developer"},
+                       {"key": "role_qa", "role": "qa", "label": "QA"}],
+        "steps": [{"id": "P", "kind": "plan_slices", "role_slot": "role_qa", "title": "Plan"}],
+    }
+    if legacy:
+        source["loop"] = {
+            "from": "P",
+            "execute": {"role_slot": "role_dev", "contract": "private contract",
+                        "evidence_requirements": ["private evidence"]},
+            "verify": {"role_slot": "role_qa", "verification_contract": {"private": True}},
+        }
+    else:
+        source["steps"].append({
+            "id": "L", "title": "Loop", "depends_on": ["P"],
+            "loop": {"loop_key": "LL", "concurrency": "serial", "cycles": {"from_step": "P"},
+                     "body": [{"id": "build", "title": "Build", "role_slot": "role_dev",
+                               "reviewer_slot": "role_qa"},
+                              {"id": "check", "title": "Check", "role_slot": "role_qa",
+                               "depends_on": ["build"]}]},
+        })
+        assert not templates._shape_issues(source, {})
+    conn.execute("UPDATE workflow_template_versions SET definition_json=?,definition_hash=?",
+                 (json.dumps(source), templates._definition_hash(source)))
+    before = conn.total_changes
+    row, = prepare_templates(conn, apply=True)
+    assert row["status"] == "review" and conn.total_changes == before
+    assert "private" not in json.dumps(row) and "role_qa" not in json.dumps(row)
+    preview = row["preview"]
+    assert preview["recompiled"] == 1
+    if legacy:
+        assert preview["changed_contract"] == 1
+        assert preview["changed_evidence_contract"] == 1
+        assert preview["changed_verification_contract"] == 1
+        assert "changed_id" not in preview and "changed_role" not in preview
+    else:
+        assert preview == {"recompiled": 1, "changed_reviewer": 1}
