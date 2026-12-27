@@ -18,7 +18,7 @@ from ..schemas import (
 from ..public_contract import strip_deprecated_cycle_fields
 from ..util import ConflictError, now_iso, now_utc
 from . import access
-from .cycle_input import reject_legacy_execution_inputs
+from .cycle_input import reject_legacy_execution_inputs, task_cycle_key
 
 from ..api_models import ContractRouter
 
@@ -54,8 +54,7 @@ def start_run(body: dict, request: Request, conn=Depends(get_db),
     # 幂等：同任务/cycle 同角色已有活跃 run 时直接返回它（不二次 spawn；多角色可各有一 run）。
     # v1.8x #227：公开输入是 cycle_id；legacy cycle_key 已在上方 422 拒绝。
     exact_cycle = "cycle_id" in body
-    cycle_id = body.get("cycle_id")
-    cycle_key = cycle_id
+    cycle_key = task_cycle_key(conn, task_id, body.get("cycle_id"))
     if task_id and role:
         existing = (services.runs.find_active_run(
             conn, task_id, role, cycle_key=cycle_key)

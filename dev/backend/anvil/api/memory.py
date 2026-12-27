@@ -14,6 +14,7 @@ from ..services import rsi as rsi_service
 from ..services import tokens as tokens_service
 from ..services import wake as wake_service
 from . import access
+from .cycle_input import task_cycle_key
 from ..public_contract import strip_deprecated_cycle_fields
 from ..schemas import (
     InstructionIn, LessonApproveIn, LessonConsolidationReviewIn, LessonIn,
@@ -293,7 +294,7 @@ def write_note(body: NoteWriteIn, conn=Depends(get_db), auth: Auth = Depends(get
     if scope not in services.knowledge.NOTE_SCOPES:
         raise HTTPException(status_code=422, detail=f"invalid note scope: {scope}")
     # v1.8x #227：公开输入是 cycle_id（legacy 执行输入由模型直接 422）。
-    cycle_key = body.cycle_id
+    cycle_key = task_cycle_key(conn, task_id, body.cycle_id)
     if cycle_key is None and scope == "task" and auth.run_id:
         run = conn.execute(
             "SELECT task_id, cycle_key FROM runs WHERE id=?",
