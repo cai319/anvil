@@ -16,7 +16,7 @@ from __future__ import annotations
 import sqlite3
 
 from ..util import now_iso
-from . import human_todos
+from . import attempt_cleanup, human_todos
 
 TODO_SOURCE = "step_failure"
 TODO_ACTION = "escalate"
@@ -64,6 +64,8 @@ def escalate(conn: sqlite3.Connection, *, workflow_id: str, step_id: str,
             "已批准的步骤不会重跑"),
         "provenance": TODO_SOURCE, "now": stamp,
     }
+    if resolved_class == attempt_cleanup.UNCONFIRMED:
+        fields["expected_action"] = attempt_cleanup.REVIEW
     try:
         human_todos.upsert(conn, reopen=True, **fields)
     except ValueError:

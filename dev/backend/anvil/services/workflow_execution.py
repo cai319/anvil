@@ -14,7 +14,7 @@ from ..workflow_limits import (
 from .failure_taxonomy import PROVIDER_LIMIT_FAILURE_CLASSES
 from . import failure_taxonomy
 from . import (
-    context_window_policy, dispatch_plan, durable_recovery, leases, ledger,
+    attempt_cleanup, context_window_policy, dispatch_plan, durable_recovery, leases, ledger,
     readiness, reviews, slice_decisions, step_recovery, step_wake_budget,
     workflow_state,
 )
@@ -2053,6 +2053,14 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
     _end_run_for_step(conn, wf, step, now=now,
                       failure_class=fc,
                       failure_message=reason, daemon=daemon)
+    # A terminal run fences API calls, but cannot fence external file writes.
+    # Recheck after teardown and before any automatic recovery path.
+    if (retryable and fc in ("step_stalled", "platform_timeout", "lease_expired")
+            and attempt_cleanup.unresolved(conn, step.get("run_id"))):
+        reason = f"后台任务未确认结束，已阻止自动重派。请核查旧执行及工作区完整性。原因为 {fc}。{reason}"
+        fc = category = attempt_cleanup.UNCONFIRMED
+        retryable = False
+        recovery = base_recovery
     # #384: R0 shaping runs before the generic auto-recovery. It either resets
     # the step with a cold, shaped retry or stops the automatic path.
     try:
@@ -2156,7 +2164,7 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
     # and may lack the workflow/step ids needed by "resume and retry"). One
     # non-blocking inbox card carries the workflow/step ids and failure class so
     # the human can resume the runtime and retry this exact step.
-    if fc == "step_stalled" or fc in PROVIDER_LIMIT_FAILURE_CLASSES:
+    if fc in ("step_stalled", attempt_cleanup.UNCONFIRMED) or fc in PROVIDER_LIMIT_FAILURE_CLASSES:
         _escalate_step_failure_card(
             conn, wf, step, wid, step_id, fc, reason, now)
     # #370: the step's total wake budget is exhausted — escalate exactly once
@@ -2192,6 +2200,10 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
             f"工作流步骤「{step['title']}」（{step['role_slug']}）"
             f"自动恢复 {recovery - 1} 次后仍失败：{reason}（{fc}）。"
             "已保留现场，可在任务详情重试该步骤。")
+        prior_recoveries = recovery - 1
+        if fc == attempt_cleanup.UNCONFIRMED:
+            prior_recoveries = base_recovery
+            failure_body = f"工作流步骤「{step['title']}」已停止。{reason}"
         ledger.emit_activity(
             conn, task_id=wf["task_id"],
             role_slug="workflow",
@@ -2199,7 +2211,7 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
             payload=jdumps({"body": failure_body,
                      "event": "step_failed", "workflow_id": wid, "step_id": step_id,
                      "failure_class": fc,
-                     "auto_recovered": recovery - 1}),
+                     "auto_recovered": prior_recoveries}),
             now=now)
     # 最终失败：关闭该 step 的 open 委派，避免自动恢复/后续评审被永久阻塞。
     close_step_delegations(conn, wid, step_id, reason="step_failed")

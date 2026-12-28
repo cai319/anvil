@@ -143,6 +143,7 @@ def test_drift_runner_cli_validate_and_list(capsys):
 def test_ci_quality_gate_wires_all_drift_and_quality_commands():
     text = CI_PATH.read_text(encoding="utf-8")
     assert "integration/**" in text
+    assert "dev/scripts/test.sh -q tests/test_attempt_cleanup.py" in text
     for command in (
         "scripts/check_drift.py",
         "scripts/check_regression_coverage.py",

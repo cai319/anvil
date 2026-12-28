@@ -26,7 +26,7 @@ from typing import Iterable
 from .. import config
 from ..util import jloads, now_iso, now_utc, parse_utc
 from . import (
-    canonical_steps, failure_taxonomy, human_todos, ledger, readiness,
+    attempt_cleanup, canonical_steps, failure_taxonomy, human_todos, ledger, readiness,
     step_failure, step_recovery, workflow_state,
 )
 from .failure_taxonomy import (
@@ -123,6 +123,8 @@ def failure_category(failure_class: str | None,
                      suspend_kind: str | None = None) -> str:
     fc = str(failure_class or "").strip()
     sk = str(suspend_kind or "").strip()
+    if fc == attempt_cleanup.UNCONFIRMED:
+        return CATEGORY_SEMANTIC
     if sk == "system_restart" or fc in ("system_restart", "restart"):
         return CATEGORY_RESTART
     if fc in TRANSIENT_INFRASTRUCTURE_FAILURE_CLASSES:
@@ -555,6 +557,8 @@ def record_terminal_failure(
     else:
         title = None
         expected = None
+    if (failure_class or step.get("failure_reason")) == attempt_cleanup.UNCONFIRMED:
+        expected = attempt_cleanup.REVIEW
     if not specialized and not missing_inputs:
         step_failure.escalate_group(
             conn, workflow_id=wid, object_id=group["object_id"],
@@ -655,7 +659,7 @@ def schedule_automatic_retry(
     sk = suspend_kind or (run_row or {}).get("suspend_kind")
     base_recovery = int(step.get("recovery_count") or 0)
     policy = recovery_policy(fc, suspend_kind=sk, attempt=base_recovery + 1)
-    if not policy.retryable:
+    if not policy.retryable or step.get("failure_reason") == attempt_cleanup.UNCONFIRMED:
         return False
     attempts = (base_recovery + 1 if policy.consume_budget
                 else base_recovery)

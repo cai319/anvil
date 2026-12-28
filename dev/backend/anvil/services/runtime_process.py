@@ -16,7 +16,7 @@ from .. import shutdown as shutdown_service
 from ..db import open_conn
 from ..sandbox.ports import SpawnRequest
 from ..util import ConflictError, decode_child_output, jdumps, now_iso
-from . import context_budget, failure_taxonomy, runtime_errors, sandbox as sandbox_service
+from . import attempt_cleanup, context_budget, failure_taxonomy, runtime_errors, sandbox as sandbox_service
 from .daemon_common import (
     _Role, _SpawnSpec, _attachment_chars, _clean_env,
     _is_context_overflow, _is_payload_overflow, _is_resume_unavailable,
@@ -551,6 +551,7 @@ class RuntimeProcessMixin:
     def _reader_loop(self, r: _Role) -> None:
         proc = r.proc
         assert proc is not None and proc.stdout is not None
+        reader = uuid.uuid4().hex
         provider_failure = None
         try:
             for raw in proc.stdout:
@@ -629,12 +630,14 @@ class RuntimeProcessMixin:
                     with r.lock:
                         if r.proc is not proc:
                             return
+                        owner_run = r.current_run_id
                         generation, session = r.proc_generation, r.session_id
                         finished = r.background_wait.observe(r.current_run_id, generation, ev)
                         r.turn_output.observe(r.current_run_id, generation, ev, finished)
                         if finished:
                             r.last_active = time.time()
                             r.active_subagents.pop(finished[1], None)
+                    attempt_cleanup.observe(self.db_path, reader, owner_run, ev)
                     if finished:
                         self._record_background_result(*finished, ev, generation, session)
                 self._track_subagent(r, ev, proc)
