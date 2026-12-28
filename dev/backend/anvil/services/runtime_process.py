@@ -144,8 +144,11 @@ class RuntimeProcessMixin:
                             ) -> str | None:
         """Return a planned-recycle reason for an idle/finished role process."""
         max_turns = int(getattr(self, "max_consecutive_turns", 0) or 0)
-        if (max_turns > 0 and int(r.consecutive_turns or 0) >= max_turns
-                and not r.background_wait.owner(r.proc_generation)):
+        # A released foreground turn can still own native children. RSS is
+        # a planned recycle threshold, not the sandbox resource limit.
+        if r.background_wait.owner(r.proc_generation):
+            return None
+        if max_turns > 0 and int(r.consecutive_turns or 0) >= max_turns:
             return "max_turns"
         budget_mib = int(getattr(self, "rss_budget_mib", 0) or 0)
         if budget_mib > 0:
@@ -165,6 +168,8 @@ class RuntimeProcessMixin:
         """
         if r.proc is None:
             r.consecutive_turns = 0
+            return False
+        if r.background_wait.owner(r.proc_generation):
             return False
         context_key = r.context_key
         session_id = r.session_id
@@ -1026,7 +1031,7 @@ class RuntimeProcessMixin:
         if reminder_row["was_alive"]:
             return
         if (r.proc is None or r.busy or r.switching or r.queue
-                or r.current_task_id):
+                or r.current_task_id or r.background_wait.owner(r.proc_generation)):
             return
         self._slot_persist(r, status="idle", conn=conn)
         self._kill_locked(r, graceful=True)

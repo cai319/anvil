@@ -39,6 +39,7 @@ class BackgroundWait:
     def __init__(self) -> None:
         self._agents: dict[str, _Agent] = {}
         self._snapshot: tuple[str | None, int, float, str] = (None, 0, 0.0, "")
+        self._unflagged_calls: set[str] = set()
         self._reported = None
 
     def owner(self, generation: int) -> str | None:
@@ -66,6 +67,7 @@ class BackgroundWait:
     def bind(self, run_id: str | None, generation: int) -> None:
         if (run_id, generation) != self._snapshot[:2]:
             self._agents.clear()
+            self._unflagged_calls.clear()
             self._snapshot = (run_id, generation, 0.0, "")
 
     def pending(self, run_id: str, generation: int) -> set[str]:
@@ -95,8 +97,10 @@ class BackgroundWait:
         if kind == "system":
             finished = self._task_event(event, now)
         elif not event.get("parent_tool_use_id"):
-            if kind == "result" and event.get("is_error"):
-                self._agents.clear()
+            if kind == "result":
+                self._unflagged_calls.clear()
+                if event.get("is_error"):
+                    self._agents.clear()
             elif kind in ("assistant", "user"):
                 self._tool_event(event, now)
 
@@ -136,6 +140,7 @@ class BackgroundWait:
         if subtype == "task_notification" and event.get("status") in (
                 "completed", "failed", "stopped", "cancelled", "canceled"):
             self._agents.pop(key)
+            self._unflagged_calls.discard(key)
             return key
         elif subtype in ("task_started", "task_progress") and now < self._deadline(agent):
             agent.confirmed = True
@@ -151,22 +156,34 @@ class BackgroundWait:
         result = event.get("tool_use_result")
         if not isinstance(result, dict):
             result = {}
+        # A message-level receipt cannot identify one of several tool results.
+        single_receipt = result.get("status") == "async_launched" and sum(
+            isinstance(b, dict) and b.get("type") == "tool_result" for b in blocks
+        ) == 1
         for block in blocks:
             if not isinstance(block, dict):
                 continue
             if event["type"] == "assistant" and block.get("type") == "tool_use":
                 key = str(block.get("id") or "")
                 args = block.get("input")
-                if (key and block.get("name") in ("Task", "Agent")
-                        and isinstance(args, dict) and args.get("run_in_background") is True):
-                    self._agents.setdefault(key, _Agent(now, now, confirmed=False))
+                if key and block.get("name") in ("Task", "Agent"):
+                    if isinstance(args, dict) and args.get("run_in_background") is True:
+                        self._agents.setdefault(key, _Agent(now, now, confirmed=False))
+                    else:
+                        # Some runtimes report async launch only in the receipt.
+                        # A foreground call alone never extends a wait.
+                        self._unflagged_calls.add(key)
             elif event["type"] == "user" and block.get("type") == "tool_result":
                 key = str(block.get("tool_use_id") or "")
+                if key in self._unflagged_calls:
+                    self._unflagged_calls.remove(key)
+                    if single_receipt:
+                        self._agents.setdefault(key, _Agent(now, now))
                 agent = self._agents.get(key)
                 if not agent:
                     continue
-                if block.get("is_error") or result.get("status") in (
-                        "completed", "failed", "stopped"):
+                if event.get("is_error") or block.get("is_error") or result.get("status") in (
+                        "completed", "failed", "stopped", "cancelled", "canceled"):
                     self._agents.pop(key)
                     continue
                 agent.confirmed = True

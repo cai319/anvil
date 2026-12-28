@@ -42,7 +42,7 @@ def test_protocol_blocks_are_byte_stable():
 # Restored packaged subagent templates (spec #404 review): graph render no
 # longer exposes dead shadow constants, but the template bytes stay pinned.
 RESTORED_SHARED_TEMPLATE_HASHES = {
-    "shared/subagent": "3889d3a194d9ba895891dc5b890163ceae462c3e3ca1df9956ad8a6ff851daa7",
+    "shared/subagent": "cb8e3a4ceed9cc7953a4c0c60088ce9d75cc59405b545aecc0f1d9f16ce67db6",
     "shared/subagent-audit": "9a9fd0072406f8406eb93a6f6ada4e87cc0556bb62a308fe88c01951bbcdec12",
 }
 

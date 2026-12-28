@@ -290,8 +290,11 @@ def test_rss_budget_recycle_persists_slot_and_resumes_without_failure(
     assert lines == [["new", sid], ["resume", sid]]
 
 
+@pytest.mark.parametrize("with_child", [False, True])
 def test_idle_scan_recycles_when_idle_process_exceeds_rss_budget(
-        env, monkeypatch):
+        env, monkeypatch, with_child):
+    from anvil.services import background_wait
+
     conn, mgr, fake, log = env
     mgr.idle_release_minutes = 60
     mgr.rss_budget_mib = 100
@@ -307,6 +310,19 @@ def test_idle_scan_recycles_when_idle_process_exceeds_rss_budget(
 
     rss["value"] = 120 * 1024 * 1024
     r = mgr._role("qa-role")
+    if with_child:
+        clock = 0
+        monkeypatch.setattr(background_wait, "monotonic", lambda: clock)
+        with r.lock:
+            r.background_wait.observe(run["id"], r.proc_generation, {
+                "type": "system", "subtype": "task_started",
+                "task_type": "local_agent", "task_id": "child"})
+            mgr._release_reminder_process(conn, r, run["id"], {"was_alive": 0})
+        assert not mgr.recycle_process("qa-role")
+        clock = background_wait.QUIET_SECONDS - 1
+        mgr._scan_idle_roles(now=r.last_active + clock)
+        assert mgr.status("qa-role")["alive"]
+        clock += 1
     mgr._scan_idle_roles(now=(r.last_active or 0) + 1.0)
     st = mgr.status("qa-role")
     assert st["alive"] is False
