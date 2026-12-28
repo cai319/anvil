@@ -113,7 +113,7 @@ def test_reset_decide_stage_clears_queue_process_and_session(tmp_path, monkeypat
         # 队列里还有一条属于 decide 槽的消息。
         r.queue.append(_item(run_decide["id"], "A.decide", "A", stage="decide"))
 
-        mgr.reset_session("dev", task_id="T1", slice_key="A",
+        mgr.reset_session("dev", task_id="T1", cycle_key="A",
                           slice_id="A.decide", stage="decide")
 
         assert r.queue == []             # 队列清空
@@ -154,7 +154,7 @@ def test_reset_without_stage_keeps_plain_slot_behavior(tmp_path, monkeypatch):
         assert r.session_id
         r.queue.append(_item(run_verify["id"], "A.verify", "A"))
 
-        mgr.reset_session("dev", task_id="T1", slice_key="A",
+        mgr.reset_session("dev", task_id="T1", cycle_key="A",
                           slice_id="A.verify")
 
         assert r.queue == []
@@ -268,4 +268,5 @@ async def test_run_session_reset_forwards_run_stage(client, app, monkeypatch):
     role, kwargs = fake.calls[0]
     assert role == "qa-role"
     assert kwargs["stage"] == "decide"
+    assert kwargs["cycle_key"] == "A"
     assert kwargs["slice_id"] == "A.decide"

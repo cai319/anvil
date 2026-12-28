@@ -242,7 +242,7 @@ def persist(conn: sqlite3.Connection, *, role: str, task_id: str,
 
     return memory_service.write_note(
         conn, role, _note_path(task_id, slice_key), text,
-        kind=NOTE_KIND, scope="task", task_id=task_id, slice_key=slice_key,
+        kind=NOTE_KIND, scope="task", task_id=task_id, cycle_key=slice_key,
         tags=[NOTE_TAG], source="recitation", mode="replace", commit=commit)
 
 

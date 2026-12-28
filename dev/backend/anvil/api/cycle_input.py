@@ -39,3 +39,40 @@ def reject_legacy_slice_key(payload: dict | None) -> None:
 
 def reject_legacy_slice_key_query(request: Request) -> None:
     reject_legacy_execution_query(request)
+
+
+def task_cycle_key(conn, task_id: str | None, cycle_id: str | None) -> str | None:
+    """Resolve a public ID before using a task store that only holds labels.
+
+    Older static workflows have just a label. Two Loops can reuse that label,
+    so never select a run or append a note on an ambiguous projection.
+    """
+    if cycle_id is None:
+        return None
+    if not isinstance(cycle_id, str):
+        raise HTTPException(status_code=422, detail="cycle_id must be a string")
+    rows = conn.execute("""
+        SELECT w.task_id, c.cycle_key FROM (
+            SELECT workflow_id, cycle_key FROM cycles WHERE cycle_id=?
+            UNION ALL
+            SELECT workflow_id, cycle_key FROM workflow_slices WHERE cycle_id=?
+        ) c LEFT JOIN workflows w ON w.id=c.workflow_id
+    """, (cycle_id, cycle_id)).fetchall()
+    if rows and (not task_id or any(row[0] != task_id for row in rows)):
+        raise HTTPException(status_code=422, detail="invalid cycle_id for this task")
+    keys = {row[1] for row in rows if row[1]}
+    if rows and len(keys) != 1:
+        raise HTTPException(status_code=409, detail="inconsistent cycle coordinates")
+    key = keys.pop() if keys else cycle_id
+    if task_id:
+        scopes = conn.execute("""
+            SELECT c.cycle_id FROM cycles c JOIN workflows w ON w.id=c.workflow_id
+             WHERE w.task_id=? AND c.cycle_key=?
+            UNION
+            SELECT s.cycle_id FROM workflow_slices s JOIN workflows w ON w.id=s.workflow_id
+             WHERE w.task_id=? AND s.cycle_key=? AND s.cycle_id IS NOT NULL
+            LIMIT 2
+        """, (task_id, key, task_id, key)).fetchall()
+        if len(scopes) > 1:
+            raise HTTPException(status_code=409, detail="ambiguous cycle label for this task")
+    return key

@@ -92,3 +92,57 @@ def test_summary_excludes_private_identifiers_and_keeps_review_exit(tmp_path, mo
     assert summary["tables"]["events"] == {"events_legacy_coordinate": 1}
     full = json.loads((stage / "report.json").read_text())
     assert full["tasks"]["missing_task_ids"] == ["private-task"]
+
+
+def test_cli_v2_draft_does_not_clear_published_v1_review(tmp_path, monkeypatch, capsys):
+    import sys
+    from anvil.services import templates
+
+    source, stage = tmp_path / "old.db", tmp_path / "stage"
+    with closing(connect(str(source))) as db:
+        tid = templates.create_template(db, "private-name", definition={
+            "schema_version": 1, "role_slots": [{"key": "owner", "label": "private-role"}],
+            "steps": [{"id": "A", "title": "work", "role_slot": "owner",
+                       "kind": "task", "depends_on": []}],
+        })["id"]
+        templates.publish(db, tid)
+    first = upgrade.prepare(source, stage)
+    candidate = stage / "candidate.db"
+    assert first["templates"][0]["status"] == "staged"
+    monkeypatch.setattr(sys, "argv", ["prepare", "--source", str(candidate), "--summary-only"])
+    assert upgrade.main() == 2
+    result = capsys.readouterr().out
+    assert "private-" not in result and tid not in result
+    summary = json.loads(result)
+    assert first["review_groups"] == summary["review_groups"] == 1
+    assert summary["published_template_risks"] == {"published_v1": 1}
+    with closing(connect(str(candidate))) as db:
+        assert templates._published_version(db, tid)[1]["definition"]["schema_version"] == 1
+        templates.publish(db, tid)
+    # Explicitly selecting the old publication still launches v1.
+    assert upgrade.main() == 2
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["review_groups"] == 1
+    assert summary["published_template_risks"] == {}
+    assert summary["historical_template_risks"] == {"historical_v1": 1}
+    with closing(connect(str(source))) as db:
+        assert templates.get_version(db, tid, 2) is None
+
+
+def test_summary_blocks_unresolved_active_pin_without_leaking_ids(tmp_path, monkeypatch, capsys):
+    import sys
+
+    source = tmp_path / "pin.db"
+    with closing(connect(str(source))) as db:
+        db.execute("INSERT INTO tasks(id,title,status,created_at,updated_at,plan_seed_json) "
+                   "VALUES ('private-task','sample','todo','now','now',?)",
+                   (json.dumps({"template_id": "private-template", "version": 1}),))
+        db.commit()
+    monkeypatch.setattr(sys, "argv", ["prepare", "--source", str(source), "--summary-only"])
+    assert upgrade.main() == 2
+    output = capsys.readouterr().out
+    assert "private-" not in output
+    summary = json.loads(output)
+    assert summary["template_pin_risks"] == {"task_unresolved": 1}
+    assert summary["review_groups"] == 1
+    assert summary["reconciliation"] == {}

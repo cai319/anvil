@@ -87,7 +87,7 @@ def test_notes_carry_cycle_coordinates_without_cross_cycle_leak(env):
     conn = env
     snap = memory.write_note(
         conn, "dev", "knowledge/TA/cycle-c1.md", "CYCLEC1SNAP strict",
-        kind="task_snapshot", scope="task", task_id="TA", slice_key="C1")
+        kind="task_snapshot", scope="task", task_id="TA", cycle_key="C1")
     assert snap["cycle_key"] == "C1"
 
     same = knowledge.latest_task_snapshot(conn, "dev", "TA", slice_key="C1")

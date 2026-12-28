@@ -181,7 +181,7 @@ def write_note(conn: sqlite3.Connection, role: str, path: str, content: str,
                *, kind: str | None = None, scope: str | None = None,
                task_id: str | None = None, source_task: str | None = None,
                tags=None, repo: str | None = None, module: str | None = None,
-               slice_key: str | None = None,
+               cycle_key: str | None = None,
                confidence: float = 0.5, mode: str = "append",
                source: str = "agent", updated_at: str | None = None,
                practice_task_id: str | None = None,
@@ -236,7 +236,7 @@ def write_note(conn: sqlite3.Connection, role: str, path: str, content: str,
         meta["scope"] = "unclassified"
     now = updated_at or now_iso()
     meta["updated_at"] = now
-    meta["slice_key"] = slice_key or None
+    meta["slice_key"] = cycle_key or None
     text = body.strip()
     card_title = str(title or "").strip() or _derive_lesson_title(text)
     card_tldr = str(tldr or "").strip() or _derive_lesson_tldr(text)
@@ -654,14 +654,14 @@ def migrate_memory_file(conn: sqlite3.Connection, role: str, *,
 
 def consolidate_context(conn: sqlite3.Connection, role: str, task_id: str | None,
                         trigger: str, run_id: str | None = None,
-                        slice_key: str | None = None) -> dict | None:
+                        cycle_key: str | None = None) -> dict | None:
     """把任务的决策/进度快照写入 notes/knowledge/（文件 + FTS 索引）。
 
     用于上下文即将被清空（CIC/主动换会话）的场景：新会话不依赖旧对话历史，
     也能从 MEMORY.md + FTS 检索 + 最近快照恢复对历史判断的理解。
     纯 DB 生成，不调用模型，幂等成本低。
 
-    slice_key 给定时只固化本切片 + task-wide 的消息/步骤；其他切片的原始对话
+    cycle_key 给定时只固化本轮次 + task-wide 的消息/步骤；其他轮次的原始对话
     不进入快照（蒸馏后的知识仍按 task 范围共享）。
     """
     if not task_id:
@@ -679,10 +679,10 @@ def consolidate_context(conn: sqlite3.Connection, role: str, task_id: str | None
     # 不再依赖 path LIKE（避免特殊字符/通配符误匹配）。
     safe_task = knowledge_service.task_path_segment(task_id)
     run_suffix = re.sub(r"[^A-Za-z0-9]", "", str(run_id or ""))[:8]
-    safe_slice = re.sub(r"[^A-Za-z0-9_-]", "_", str(slice_key or ""))[:64]
+    safe_cycle = re.sub(r"[^A-Za-z0-9_-]", "_", str(cycle_key or ""))[:64]
     path = f"knowledge/{safe_task}/{stamp}-{safe_trigger}"
-    if safe_slice:
-        path += f"-s-{safe_slice}"
+    if safe_cycle:
+        path += f"-s-{safe_cycle}"
     if run_suffix:
         path += f"-{run_suffix}"
     path += ".md"
@@ -694,13 +694,12 @@ def consolidate_context(conn: sqlite3.Connection, role: str, task_id: str | None
         f"- 时间：{now}",
         f"- 触发：{safe_trigger}",
     ]
-    if slice_key:
-        lines.append(f"- 切片：{slice_key}")
+    if cycle_key:
+        lines.append(f"- 切片：{cycle_key}")
     # 最近结论放在工作流进度之前：快照有长度上限时，优先保住角色自己的判断。
-    cycle_expr = "cycle_key"
     act_clause, act_params = (
-        (f"task_id=? AND ({cycle_expr}=? OR {cycle_expr} IS NULL)",
-         (task_id, slice_key)) if slice_key else ("task_id=?", (task_id,)))
+        ("task_id=? AND (cycle_key=? OR cycle_key IS NULL)",
+         (task_id, cycle_key)) if cycle_key else ("task_id=?", (task_id,)))
     acts = conn.execute(
         "SELECT role_slug, kind, payload_json FROM activities "
         f"WHERE {act_clause} AND kind IN ('comment','mention') "
@@ -722,11 +721,10 @@ def consolidate_context(conn: sqlite3.Connection, role: str, task_id: str | None
     if wf is not None:
         step_clause = ""
         step_params: list = [wf["id"]]
-        if slice_key:
-            step_expr = "cycle_key"
-            step_clause = (f" AND ({step_expr}=? OR {step_expr} IS NULL "
-                           f"OR {step_expr}='' OR kind='plan_slices')")
-            step_params.append(slice_key)
+        if cycle_key:
+            step_clause = (" AND (cycle_key=? OR cycle_key IS NULL "
+                           "OR cycle_key='' OR kind='plan_slices')")
+            step_params.append(cycle_key)
         steps = conn.execute(
             "SELECT step_id, title, role_slug, status, summary, feedback "
             "FROM workflow_steps WHERE workflow_id=?" + step_clause +
@@ -748,7 +746,7 @@ def consolidate_context(conn: sqlite3.Connection, role: str, task_id: str | None
     note = write_note(
         conn, role, path, content,
         kind="task_snapshot", scope="task", task_id=task_id,
-        slice_key=slice_key,
+        cycle_key=cycle_key,
         tags=[*task_tags, "snapshot"], repo=task["repo"],
         confidence=0.9, source="consolidate")
     ledger.emit_audit(
@@ -756,7 +754,7 @@ def consolidate_context(conn: sqlite3.Connection, role: str, task_id: str | None
         task_id=task_id,
         action="session.context_digest",
         payload=jdumps({"path": path, "trigger": safe_trigger, "run_id": run_id,
-                 "slice_key": slice_key, "chars": len(content)}),
+                 "slice_key": cycle_key, "chars": len(content)}),
         now=now)
     conn.commit()
     return {**note, "chars": len(content), "trigger": safe_trigger}
@@ -769,7 +767,7 @@ def record_cycle_summary(conn: sqlite3.Connection, task_id: str | None,
     """把一个 cycle 的已完成 slice 压缩成可种子化的 cycle 摘要（issue #24）。
 
     slice 完成时调用：确定性路径 + replace，重复完成同一 cycle 只更新同一份摘要。
-    摘要以 ``task_snapshot`` 写入并带 ``slice_key=cycle_key``，新 slice 的 CIC
+    摘要以 ``task_snapshot`` 写入并带 ``cycle_key``，新 slice 的 CIC
     会按 cycle 注入它（以及工作流进度块）完成种子化。
 
     多个/嵌套 loop 里不同 loop 可能出现同名 cycle；``loop_id`` 用于把摘要限定
@@ -818,7 +816,7 @@ def record_cycle_summary(conn: sqlite3.Connection, task_id: str | None,
     return write_note(
         conn, role, f"knowledge/{safe_task}/cycle-{suffix}-summary.md",
         content, kind="task_snapshot", scope="task", task_id=task_id,
-        slice_key=cycle, tags=[*task_tags, "cycle-summary"],
+        cycle_key=cycle, tags=[*task_tags, "cycle-summary"],
         repo=task["repo"] if task else None, mode="replace",
         source="consolidate")
 

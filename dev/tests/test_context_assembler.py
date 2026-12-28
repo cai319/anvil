@@ -354,11 +354,11 @@ def test_step_packet_scopes_timeline_and_knowledge_to_slice(conn):
     memory.write_note(
         conn, "dev", f"knowledge/{task['id']}/slice-a.md",
         "SLICEA-SNAPSHOT 本切片快照", kind="task_snapshot", scope="task",
-        task_id=task["id"], slice_key="A")
+        task_id=task["id"], cycle_key="A")
     memory.write_note(
         conn, "dev", f"knowledge/{task['id']}/slice-b.md",
         "SLICEB-SNAPSHOT 其他切片快照", kind="task_snapshot", scope="task",
-        task_id=task["id"], slice_key="B")
+        task_id=task["id"], cycle_key="B")
     tasks_service.comment(conn, task["id"], "pm", "SLICEA-MSG 本切片消息",
                           slice_key="A")
     tasks_service.comment(conn, task["id"], "pm", "SLICEB-MSG 其他切片消息",

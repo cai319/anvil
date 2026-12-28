@@ -153,7 +153,7 @@ class _Mgr:
         return {"alive": True, "status": "busy", "busy_since": self.busy_since,
                 "current_run_id": "R-M", "current_task_id": self.task_id, "queue_len": 0}
 
-    def reset_session(self, role, cic=False, task_id=None, slice_key=None,
+    def reset_session(self, role, cic=False, task_id=None, cycle_key=None,
                       slice_id=None, all_slices=False, stage=None):
         self.reset_calls.append((role, cic))
 

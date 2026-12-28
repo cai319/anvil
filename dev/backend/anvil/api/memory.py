@@ -14,6 +14,7 @@ from ..services import rsi as rsi_service
 from ..services import tokens as tokens_service
 from ..services import wake as wake_service
 from . import access
+from .cycle_input import task_cycle_key
 from ..public_contract import strip_deprecated_cycle_fields
 from ..schemas import (
     InstructionIn, LessonApproveIn, LessonConsolidationReviewIn, LessonIn,
@@ -168,12 +169,12 @@ def reset_my_session(body: dict, request: Request, conn=Depends(get_db),
     try:
         services.memory.consolidate_context(
             conn, role, task_id, "self-reset", run["id"],
-            slice_key=run.get("cycle_key"))
+            cycle_key=run.get("cycle_key"))
     except Exception:  # noqa: BLE001 —— 快照失败不阻断 reset
         pass
     mgr.reset_session(
         role, cic=True, task_id=task_id,
-        slice_key=run.get("cycle_key"),
+        cycle_key=run.get("cycle_key"),
         slice_id=str(run.get("step_id") or "").strip() or None,
         stage=run.get("stage"))
     services.runs.set_native_session(conn, run["id"], None)
@@ -293,13 +294,13 @@ def write_note(body: NoteWriteIn, conn=Depends(get_db), auth: Auth = Depends(get
     if scope not in services.knowledge.NOTE_SCOPES:
         raise HTTPException(status_code=422, detail=f"invalid note scope: {scope}")
     # v1.8x #227：公开输入是 cycle_id（legacy 执行输入由模型直接 422）。
-    slice_key = body.cycle_id
-    if slice_key is None and scope == "task" and auth.run_id:
+    cycle_key = task_cycle_key(conn, task_id, body.cycle_id)
+    if cycle_key is None and scope == "task" and auth.run_id:
         run = conn.execute(
             "SELECT task_id, cycle_key FROM runs WHERE id=?",
             (auth.run_id,)).fetchone()
         if run is not None and run["task_id"] == task_id:
-            slice_key = run["cycle_key"]
+            cycle_key = run["cycle_key"]
     is_real_agent = bool(auth.role and auth.role != "human" and not auth.test_bypass)
     status = services.memory.resolve_practice_status(
         conn,
@@ -311,7 +312,7 @@ def write_note(body: NoteWriteIn, conn=Depends(get_db), auth: Auth = Depends(get
     try:
         note = services.memory.write_note(
             conn, role, body.path, body.content,
-            kind=body.kind, scope=scope, task_id=task_id, slice_key=slice_key,
+            kind=body.kind, scope=scope, task_id=task_id, cycle_key=cycle_key,
             source_task=body.source_task, tags=body.tags, repo=body.repo,
             module=body.module, confidence=body.confidence, mode=body.mode,
             practice_task_id=body.practice_task_id or auth.task_id,
@@ -401,7 +402,7 @@ def _update_role_note(conn, role_slug: str, note_id: str, body: dict,
         task_id=row["task_id"], source_task=row["source_task"],
         tags=merged("tags", jloads(row["tags_json"], [])),
         repo=row["repo"], module=row["module"],
-        slice_key=(row["cycle_key"] if "cycle_key" in row.keys() else None),
+        cycle_key=(row["cycle_key"] if "cycle_key" in row.keys() else None),
         confidence=row["confidence"] or 0.5, mode="replace", source=source,
         practice_task_id=row["practice_task_id"],
         practice_run_id=row["practice_run_id"], outcome=row["outcome"],

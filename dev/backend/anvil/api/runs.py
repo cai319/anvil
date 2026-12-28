@@ -18,7 +18,7 @@ from ..schemas import (
 from ..public_contract import strip_deprecated_cycle_fields
 from ..util import ConflictError, now_iso, now_utc
 from . import access
-from .cycle_input import reject_legacy_execution_inputs
+from .cycle_input import reject_legacy_execution_inputs, task_cycle_key
 
 from ..api_models import ContractRouter
 
@@ -54,8 +54,7 @@ def start_run(body: dict, request: Request, conn=Depends(get_db),
     # 幂等：同任务/cycle 同角色已有活跃 run 时直接返回它（不二次 spawn；多角色可各有一 run）。
     # v1.8x #227：公开输入是 cycle_id；legacy cycle_key 已在上方 422 拒绝。
     exact_cycle = "cycle_id" in body
-    cycle_id = body.get("cycle_id")
-    cycle_key = cycle_id
+    cycle_key = task_cycle_key(conn, task_id, body.get("cycle_id"))
     if task_id and role:
         existing = (services.runs.find_active_run(
             conn, task_id, role, cycle_key=cycle_key)
@@ -272,7 +271,7 @@ def _reset(run_id: str, mode: str, request: Request, conn) -> dict:
         try:
             services.memory.consolidate_context(
                 conn, run["role_slug"], run.get("task_id"),
-                "run-session-reset", run_id, slice_key=run_cycle)
+                "run-session-reset", run_id, cycle_key=run_cycle)
         except Exception:  # noqa: BLE001 —— 快照失败不阻断 reset
             pass
 
@@ -289,7 +288,7 @@ def _reset(run_id: str, mode: str, request: Request, conn) -> dict:
             # 传 run.stage 让 decide 等 stage 独立槽真正被清（队列/进程/session）。
             mgr.reset_session(
                 run["role_slug"], task_id=run.get("task_id"),
-                slice_key=run_cycle,
+                cycle_key=run_cycle,
                 slice_id=str(run.get("step_id") or "").strip() or None,
                 stage=run.get("stage"))
         else:

@@ -1262,7 +1262,7 @@ class DeliveryQueueMixin(DeliveryWriterMixin):
                 from . import memory as memory_service
                 memory_service.consolidate_context(
                     conn, r.role, item.task_id, rotate_reason, None,
-                    slice_key=item.slice_key)
+                    cycle_key=item.slice_key)
             except Exception:  # noqa: BLE001 —— 快照失败不阻断恢复
                 self._log(r.role, f"[anvil] knowledge snapshot failed ({rotate_reason})")
         r.session_id = row["session_id"] if resume else None

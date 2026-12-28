@@ -262,7 +262,7 @@ def test_service_writes_are_cycle_only(tmp_path):
             conn, "activities", "slice_key", "id=?", (activity_id,)) in (None, "")
 
         note = memory.write_note(conn, "dev", "notes/dual.md", "body",
-                                 task_id=task["id"], slice_key="cycle-a")
+                                 task_id=task["id"], cycle_key="cycle-a")
         assert _cycle_value(
             conn, "notes", "cycle_key", "id=?", (note["id"],)) == "cycle-a"
         assert _legacy_value(

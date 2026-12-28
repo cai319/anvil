@@ -296,7 +296,7 @@ gating/auto_pass/human_complete/review_ready/final_summary 字段与 `ReviewIn` 
 
 ### 2.13 v1.89.0 工作流调度与审批
 
-历史票 #467 已关闭。[#513](https://github.com/cai319/anvil/issues/513) 接管剩余 40 项旧名登记，允许 1.89.1 兼容构建合入 release/v1.89，登记到 1.89.2 失效。正式发布前须先清理并验收。按[生产复核手册](migration-v1.8x.md#v189)在隔离副本验证，未通过前保留原服务。
+历史票 #467 已关闭。[#513](https://github.com/cai319/anvil/issues/513) 接管原有 40 项旧名登记，当前剩余 38 项，允许 1.89.1 兼容构建合入 release/v1.89，登记到 1.89.2 失效。正式发布前须先清理并验收。按[生产复核手册](migration-v1.8x.md#v189)在隔离副本验证，未通过前保留原服务。
 
 - API 保持 v1.8x，事件版本保持 2，数据库保持 schema 5。首次连接补建 workflow_schedule 及相关触发器，重启时重新检查活动工作流。调度版本只表示输入可能变化，不能当作审批或派发许可。
 - 新建工作流的高风险和不可逆决定需要人工参与。历史工作流保留原有绑定。拆分计划只在对应工作流和 Cycle 内消费依赖。
