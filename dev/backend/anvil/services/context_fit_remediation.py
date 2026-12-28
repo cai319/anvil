@@ -166,7 +166,7 @@ def build_strategy_note(conn: sqlite3.Connection, run_id: str,
         lines.extend([
             "",
             "## 子代理（本次启用）",
-            "把跨模块调查拆成 2–3 个单问题只读子代理；"
+            "跨模块调查按工作量分批，每批最多并行 2 个单问题只读子代理，内存紧张时串行；"
             "只回传 ≤2K 结论 + 文件/证据指针。",
         ])
     elif action == context_fit_policy.SUBAGENT_DELTA_ONLY:

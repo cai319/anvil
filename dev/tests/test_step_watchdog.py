@@ -1109,3 +1109,113 @@ def test_turn_receipt_needs_matching_success_and_expires_with_delivery():
     output.begin("r", 1)
     result()
     assert not output.at("r", 1)
+
+
+@pytest.mark.parametrize("background_flag", [True, False])
+def test_idle_parent_keeps_children_across_rss_pressure_and_wake_ticks(
+        env, monkeypatch, background_flag):
+    """Four children, one slow tail, one recovery and only three wakes left."""
+    from unittest.mock import Mock
+    from anvil.services import background_wait
+    from anvil.services.daemon import DaemonManager
+
+    conn, sched, orch, wid = env
+    clock = 0
+    monkeypatch.setattr(background_wait, "monotonic", lambda: clock)
+    monkeypatch.setattr(config, "STEP_IDLE_NUDGE_SECONDS", 120)
+    monkeypatch.setattr(config, "STEP_WAKE_BUDGET_ENFORCE", True)
+    mgr = DaemonManager(sched.db_path, idle_release_minutes=15, rss_budget_mib=1536)
+    monkeypatch.setattr(sched, "_get_daemon", lambda: mgr)
+    role = mgr._role("dev")
+    role.proc = Mock(pid=1234567)
+    role.proc.poll.return_value = None
+    role.current_run_id, role.current_task_id = "R1", "T1"
+    gen = role.proc_generation
+    monkeypatch.setattr(mgr, "_sample_role_rss", lambda _: int(1940.4 * 1024**2))
+    recycle = Mock()
+    monkeypatch.setattr(mgr, "_recycle_process_locked", recycle)
+    conn.execute("UPDATE runs SET status='running' WHERE id='R1'")
+    conn.execute("UPDATE workflow_steps SET recovery_count=1 WHERE workflow_id=?", (wid,))
+    conn.commit()
+
+    for key in "abcd":
+        launch = {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": key, "name": "Agent",
+             "input": {"run_in_background": True} if background_flag else {}}]}}
+        ack = {"type": "user", "tool_use_result": {
+            "status": "async_launched", "agentId": "job-" + key},
+            "message": {"content": [{"type": "tool_result", "tool_use_id": key}]}}
+        for event in (launch, ack):
+            role.background_wait.observe("R1", gen, event)
+            mgr._track_subagent(role, event)
+    mgr._on_turn_result(role, {"type": "result", "is_error": False}, role.proc)
+    recycle.assert_not_called()
+    assert role.current_run_id is None
+    assert role.background_wait.pending("R1", gen) == set("abcd")
+    assert conn.execute("SELECT COUNT(*) FROM run_subagents WHERE run_id='R1' "
+                        "AND status='running'").fetchone()[0] == 4
+
+    def finish(key):
+        event = {"type": "system", "subtype": "task_notification",
+                 "task_id": "job-" + key, "status": "completed"}
+        assert role.background_wait.observe(None, gen, event) == ("R1", key)
+        mgr._record_background_result("R1", key, event, gen, role.session_id)
+
+    for key in "acd":
+        finish(key)
+    from anvil.scheduler_phases import advance
+
+    start = datetime.now(timezone.utc)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return (start + timedelta(seconds=clock)).astimezone(tz)
+
+    monkeypatch.setattr(advance, "datetime", Clock)
+    for clock in range(120, 1201, 120):
+        mgr._scan_idle_roles(now=role.last_active + clock)
+        sched._nudge_stalled(conn)
+    recycle.assert_not_called()
+    assert not orch.pumped
+    assert tuple(conn.execute("SELECT status,nudge_count,recovery_count FROM workflow_steps "
+                              "WHERE workflow_id=?", (wid,)).fetchone()) == ("running", 0, 1)
+    assert role.rss_mib > 1536
+    finish("b")
+    sched._nudge_stalled(conn)
+    assert orch.pumped == [("R1", "resume")]
+    mgr._scan_idle_roles(now=role.last_active + 1)
+    recycle.assert_called_once_with(role, "rss_budget")
+
+
+def test_async_receipt_needs_a_matching_agent_not_foreground_or_shell():
+    from anvil.services.background_wait import BackgroundWait
+
+    wait = BackgroundWait()
+    for key, name, status in (("one", "Agent", "completed"), ("two", "Task", ""),
+                              ("three", "Bash", "async_launched")):
+        wait.observe("run", 1, {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": key, "name": name, "input": {}}]}})
+        wait.observe("run", 1, {"type": "user", "tool_use_result": {"status": status},
+                                "message": {"content": [
+                                    {"type": "tool_result", "tool_use_id": key}]}})
+        assert not wait.owner(1)
+
+
+@pytest.mark.parametrize("boundary", ["turn", "run", "generation", "error", "ambiguous"])
+def test_unflagged_async_receipt_cannot_cross_boundaries(boundary):
+    from anvil.services.background_wait import BackgroundWait
+
+    wait = BackgroundWait()
+    wait.observe("R1", 1, {"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "Task", "id": "a", "input": {}}]}})
+    if boundary == "turn":
+        wait.observe("R1", 1, {"type": "result"})
+    blocks = [{"type": "tool_result", "tool_use_id": "a", "is_error": boundary == "error"}]
+    if boundary == "ambiguous":
+        blocks.append({"type": "tool_result", "tool_use_id": "b"})
+    generation = 2 if boundary == "generation" else 1
+    wait.observe("R2" if boundary == "run" else "R1", generation, {
+        "type": "user", "tool_use_result": {"status": "async_launched", "agentId": "job"},
+        "message": {"content": blocks}})
+    assert wait.owner(generation) is None
