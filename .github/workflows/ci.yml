@@ -49,6 +49,8 @@ jobs:
         env:
           ANVIL_BIN: anvil
         run: python dev/scripts/check_drift.py
+      - name: Guard against duplicate writers after an interrupted attempt
+        run: dev/scripts/test.sh -q tests/test_attempt_cleanup.py
       - name: Model interleaving and fault-injection suite
         run: |
           dev/scripts/test.sh -q \

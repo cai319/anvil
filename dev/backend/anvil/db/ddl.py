@@ -361,6 +361,14 @@ CREATE TABLE IF NOT EXISTS runs (
     ended_at          TEXT
 );
 
+CREATE TABLE IF NOT EXISTS run_cleanup_pending (
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    reader TEXT NOT NULL,
+    job TEXT NOT NULL,
+    PRIMARY KEY (run_id, reader, job)
+);
+CREATE INDEX IF NOT EXISTS ix_cleanup_reader_job ON run_cleanup_pending(reader, job);
+
 CREATE TABLE IF NOT EXISTS config_snapshots (
     digest       TEXT PRIMARY KEY,
     payload_json TEXT NOT NULL,
