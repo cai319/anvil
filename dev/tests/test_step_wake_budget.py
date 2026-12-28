@@ -16,6 +16,7 @@ import pytest
 from anvil import config
 from anvil.db import connect
 from anvil.scheduler import Scheduler
+from anvil.services import human_todos, step_failure
 from anvil.services import workflow as wf_service
 from anvil.services import workflow_execution
 from anvil.util import now_iso
@@ -259,3 +260,63 @@ def test_idle_split_planner_waits_for_revision_without_spending_wakes(env):
     conn.commit()
     sched._nudge_stalled(conn)
     assert _step(conn, wid)["status"] == "failed"
+
+
+def test_manual_retry_after_wake_budget_exhaustion(env):
+    conn, sched, _, wid = env
+    conn.execute("UPDATE workflow_steps SET recovery_count=2 WHERE workflow_id=?",
+                 (wid,))
+    conn.commit()
+    sched._nudge_stalled(conn)
+    assert _step(conn, wid)["failure_reason"] == FAILURE_CLASS
+    card, = _todos(conn)
+    assert (card["kind"], card["state"]) == ("l3_ops", "open")
+
+    assert workflow_execution.retry_step(conn, wid, "S1")["retried"]
+    assert _step(conn, wid)["status"] == "pending"
+    closed, = _todos(conn)
+    assert closed["id"] == card["id"]
+    assert (closed["state"], closed["resolved_by"]) == ("resolved", "human")
+    workflow_execution.retry_step(conn, wid, "S1")
+    assert _step(conn, wid)["status"] == "pending"
+    assert [dict(row) for row in _todos(conn)] == [dict(closed)]
+
+
+@pytest.mark.parametrize("source,kind", [
+    ("step_failure", "l2_request"),
+    ("context_fit_r4", "l2_request"),
+    ("context_fit_r4", "l3_ops"),
+    ("step_wake_budget", "l3_ops"),
+])
+def test_retry_closes_only_the_steps_own_escalation(env, source, kind):
+    conn, _, _, wid = env
+    card = human_todos.upsert(
+        conn, "workflow_step", f"{wid}:S1", "escalate", kind, source=source)
+    other = human_todos.upsert(
+        conn, "workflow_step", f"{wid}:S2", "escalate", kind, source=source)
+    if source != "step_failure":
+        assert not step_failure.resolve(
+            conn, workflow_id=wid, step_id="S1", by="system", note="step_dispatched")
+        assert human_todos.get(conn, card.id).state is human_todos.HumanTodoState.OPEN
+
+    assert step_failure.resolve(conn, workflow_id=wid, step_id="S1")
+    assert not step_failure.resolve(conn, workflow_id=wid, step_id="S1")
+    assert human_todos.get(conn, card.id).state is human_todos.HumanTodoState.RESOLVED
+    assert human_todos.get(conn, other.id).state is human_todos.HumanTodoState.OPEN
+
+
+def test_retry_leaves_mismatched_historical_escalation_open(env):
+    conn, sched, _, wid = env
+    conn.execute("UPDATE workflow_steps SET recovery_count=2 WHERE workflow_id=?",
+                 (wid,))
+    conn.commit()
+    sched._nudge_stalled(conn)
+    card, = _todos(conn)
+    # Simulate a legacy L3 row labelled as an L2-only producer.
+    conn.execute("UPDATE human_todos SET source='step_failure' WHERE id=?",
+                 (card["id"],))
+    conn.commit()
+
+    workflow_execution.retry_step(conn, wid, "S1")
+    assert _step(conn, wid)["status"] == "pending"
+    assert human_todos.get(conn, card["id"]).state is human_todos.HumanTodoState.OPEN

@@ -144,11 +144,22 @@ def resolve_object(conn: sqlite3.Connection, *, object_id: str,
                    by: str = "human", note: str | None = None,
                    now: str | None = None) -> bool:
     """Close the failure card identified by its raw ``object_id``."""
+    # Flat steps share their escalation key with other producers. Aggregate
+    # cleanup and automatic dispatch only own step_failure cards.
+    todo = human_todos.get(conn, ("workflow_step", str(object_id), TODO_ACTION))
+    if todo is None or todo.source != TODO_SOURCE:
+        return False
+    return _close_escalation(conn, str(object_id), by, note, now)
+
+
+def _close_escalation(conn: sqlite3.Connection, object_id: str, by: str,
+                      note: str | None, now: str | None) -> bool:
+    """Use the persisted source contract, leaving invalid legacy rows untouched."""
     from . import human_todo_sources
 
-    return human_todo_sources.close(
-        conn, TODO_SOURCE, object_id=str(object_id),
-        action=TODO_ACTION, by=by, note=note or "step_retried", now=now)
+    return bool(human_todo_sources.close_open(
+        conn, object_type="workflow_step", object_id=object_id,
+        actions=(TODO_ACTION,), by=by, note=note or "step_retried", now=now))
 
 
 def resolve(conn: sqlite3.Connection, *, workflow_id: str, step_id: str,
@@ -159,9 +170,11 @@ def resolve(conn: sqlite3.Connection, *, workflow_id: str, step_id: str,
     Idempotent: an absent/already-closed card is a no-op. The caller owns the
     transaction.
     """
-    return resolve_object(
-        conn, object_id=_object_id(workflow_id, step_id), by=by, note=note,
-        now=now)
+    object_id = _object_id(workflow_id, step_id)
+    if by == "human":
+        # Manual retry also completes wake-budget and context-fit escalations.
+        return _close_escalation(conn, object_id, by, note, now)
+    return resolve_object(conn, object_id=object_id, by=by, note=note, now=now)
 
 
 def resolve_context_missing_cards(
