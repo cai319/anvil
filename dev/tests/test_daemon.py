@@ -47,6 +47,13 @@ turn = 0
 for line in sys.stdin:
     turn += 1
     if exit_once_file and not os.path.exists(exit_once_file):
+        release = os.environ.get("FAKE_EXIT_RELEASE_FILE")
+        if release:
+            deadline = time.monotonic() + 15
+            while not os.path.exists(release):
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("test did not release queued exit")
+                time.sleep(0.01)
         if exit_after:
             time.sleep(exit_after)
         open(exit_once_file, "w").close()
@@ -1141,15 +1148,21 @@ def test_queued_message_resumes_after_process_exits(env):
     rb = runs_service.create_run(conn, "qa-role", task["id"])
     exit_once = fake.parent / "exit-once.marker"
 
-    _deliver(mgr, conn, fake, log, ra["id"], "A1", task_id=task["id"],
-             extra_env={"FAKE_TURN_DELAY": "0.5",
-                        "FAKE_EXIT_ONCE_FILE": str(exit_once)})
-    assert _wait(lambda: mgr.status("qa-role")["status"] == "busy", timeout=2)
-    _deliver(mgr, conn, fake, log, rb["id"], "A2", task_id=task["id"])
-    assert mgr.status("qa-role")["queue_len"] == 1
+    # Hold the first process until A2 is queued, even on slow CI runners.
+    release = fake.parent / "allow-exit.marker"
+    try:
+        _deliver(mgr, conn, fake, log, ra["id"], "A1", task_id=task["id"],
+                 extra_env={"FAKE_EXIT_RELEASE_FILE": str(release),
+                            "FAKE_EXIT_ONCE_FILE": str(exit_once)})
+        assert _wait(lambda: mgr.status("qa-role")["status"] == "busy", timeout=2)
+        _deliver(mgr, conn, fake, log, rb["id"], "A2", task_id=task["id"])
+        assert mgr.status("qa-role")["queue_len"] == 1
+    finally:
+        release.touch()
 
     assert _wait(lambda: _run_status(mgr.db_path, rb["id"]) == "suspended",
                  timeout=10), "退出后遗留队列应被重新投递并完成"
+    assert exit_once.exists()
     st = mgr.status("qa-role")
     assert st["queue_len"] == 0
     assert st["context_task_id"] == task["id"]
