@@ -123,7 +123,7 @@ def failure_category(failure_class: str | None,
                      suspend_kind: str | None = None) -> str:
     fc = str(failure_class or "").strip()
     sk = str(suspend_kind or "").strip()
-    if fc == attempt_cleanup.UNCONFIRMED:
+    if fc in (attempt_cleanup.UNCONFIRMED, "wake_delivery_exhausted"):
         return CATEGORY_SEMANTIC
     if sk == "system_restart" or fc in ("system_restart", "restart"):
         return CATEGORY_RESTART
@@ -377,8 +377,9 @@ def _failure_note(conn: sqlite3.Connection, step: dict, run_row: dict | None,
             f"返工 {int(step.get('rework_count') or 0)} 次"))
 
 
-def _clear_slice_session(conn: sqlite3.Connection, wf: dict, step: dict,
-                         note: str, *, daemon=None) -> None:
+def clear_slice_session(conn: sqlite3.Connection, wf: dict, step: dict,
+                        note: str, *, daemon=None) -> None:
+    """Drop only this Slice's session in the retry transaction, then evict its cache."""
     from . import daemon as daemon_service
     from . import daemon_common
 
@@ -392,17 +393,21 @@ def _clear_slice_session(conn: sqlite3.Connection, wf: dict, step: dict,
             mgr = daemon_service.get_manager()
         except Exception:  # noqa: BLE001 — still clear the persisted slot
             mgr = None
-    if mgr is not None:
-        try:
-            mgr.mark_needs_fresh_context(
-                role, note, task_id=task_id, slice_id=step_id, stage=stage)
-        except Exception:  # noqa: BLE001 — in-memory clear is best effort
-            pass
     key = daemon_common.context_key(
         task_id, step.get("cycle_key"), stage=stage, slice_id=step_id)
     daemon_common.clear_session(
         conn, role, note, task_key_value=key, task_id=task_id,
-        slice_id=step_id, stage=stage)
+        slice_id=step_id, stage=stage, commit=False)
+    if mgr is not None:
+        try:
+            invalidate = getattr(mgr, "invalidate_slice_memory", None)
+            if callable(invalidate):
+                invalidate(role, key)
+            else:
+                mgr.mark_needs_fresh_context(
+                    role, note, task_id=task_id, slice_id=step_id, stage=stage)
+        except Exception:  # noqa: BLE001 — in-memory clear is best effort
+            pass
 
 
 # ---- terminal failure: escalation + cleanup --------------------------------
@@ -682,7 +687,7 @@ def schedule_automatic_retry(
     if not retried:
         return False
     if note:
-        _clear_slice_session(conn, wf, step, note, daemon=daemon)
+        clear_slice_session(conn, wf, step, note, daemon=daemon)
     ledger.emit(
         conn, "step.retried", task_id=wf.get("task_id"), workflow_id=wid,
         execution_no=wf.get("execution_no"), step_id=step_id,

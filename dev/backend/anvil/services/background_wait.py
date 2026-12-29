@@ -23,6 +23,8 @@ class _Agent:
     confirmed: bool = True
     total_tokens: int = 0
     tool_uses: int = 0
+    # A recovery may wait on this work but never owns the launching run's result.
+    origin: str | None = None
 
     def advance(self, usage: object, now: float) -> None:
         # Descriptions and repeated heartbeats are not progress evidence.
@@ -35,12 +37,37 @@ class _Agent:
                 self.progress = now
 
 
+@dataclass(frozen=True)
+class DeliveryScope:
+    """Identity of one physical step delivery, captured under the role lock."""
+
+    task: str
+    workflow: str
+    execution: int
+    step: str
+    role: str
+    stage: str | None
+    cycle: str | None
+    context: str
+    sandbox: str | None
+    process: int
+
+
 class BackgroundWait:
     def __init__(self) -> None:
         self._agents: dict[str, _Agent] = {}
         self._snapshot: tuple[str | None, int, float, str] = (None, 0, 0.0, "")
         self._unflagged_calls: set[str] = set()
         self._reported = None
+        self.scope: DeliveryScope | None = None
+        self.session: str | None = None
+        self._completion: tuple[str, int, str] | None = None
+        self._inherited_failure = False
+
+    def completion_at(self, run_id: str, generation: int) -> str | None:
+        """Notification time for a successor to recheck, never output evidence."""
+        receipt = self._completion
+        return receipt[2] if receipt and receipt[:2] == (run_id, generation) else None
 
     def owner(self, generation: int) -> str | None:
         run_id, epoch, deadline, _ = self._snapshot
@@ -69,6 +96,37 @@ class BackgroundWait:
             self._agents.clear()
             self._unflagged_calls.clear()
             self._snapshot = (run_id, generation, 0.0, "")
+            self.scope = None
+            self.session = None
+            self._completion = None
+            self._inherited_failure = False
+
+    def bind_delivery(self, run_id: str | None, generation: int,
+                      scope: DeliveryScope | None, session: str | None, *,
+                      predecessor: str | None = None) -> None:
+        """Transfer only a proven wait, never a lease, pending call or write right."""
+        self._completion = None
+        previous = self.owner(generation)
+        if (previous and previous != run_id and previous == predecessor
+                and run_id and scope and scope == self.scope
+                and not (session and self.session and session != self.session)):
+            # The previous session id may be cleared by a cold context request
+            # while the very same role process continues serving native jobs.
+            now = monotonic()
+            self._agents = {key: agent for key, agent in self._agents.items()
+                            if agent.confirmed and agent.task_id
+                            and now < self._deadline(agent)}
+            for agent in self._agents.values():
+                agent.origin = agent.origin or previous
+            self._unflagged_calls.clear()
+            self._publish(run_id, generation)
+            diagnostics.record("DEBUG", "runtime", "background_handoff",
+                               run_id=run_id, operation=previous,
+                               state="waiting" if self._agents else "unconfirmed")
+        else:
+            self.bind(run_id, generation)
+        self.scope = scope
+        self.session = session or self.session
 
     def pending(self, run_id: str, generation: int) -> set[str]:
         """Role lock required. Observation only, never read from the database."""
@@ -76,6 +134,16 @@ class BackgroundWait:
             return set()
         now = monotonic()
         return {k for k, a in self._agents.items() if a.confirmed and self._deadline(a) > now}
+
+    def pending_for_origin(self, run_id: str, generation: int) -> set[str]:
+        """Observation rows stay with the launcher even after a handoff."""
+        owner = self.owner(generation)
+        if not owner:
+            return set()
+        now = monotonic()
+        return {key for key, agent in self._agents.items()
+                if agent.confirmed and (agent.origin or owner) == run_id
+                and self._deadline(agent) > now}
 
     def observe(self, run_id: str | None, generation: int,
                 event: dict) -> tuple[str, str] | None:
@@ -92,6 +160,15 @@ class BackgroundWait:
                 return
         self.bind(run_id, generation)
         now = monotonic()
+        if event.get("type") == "system" and event.get("session_id"):
+            if self.session and self.session != event["session_id"]:
+                # A session switch cannot carry receipts from the previous one.
+                if event.get("subtype") in ("task_notification", "task_progress"):
+                    return
+                self._agents.clear()
+                self._unflagged_calls.clear()
+                self._completion = None
+            self.session = str(event["session_id"])
         finished = None
         kind = event.get("type")
         if kind == "system":
@@ -100,10 +177,28 @@ class BackgroundWait:
             if kind == "result":
                 self._unflagged_calls.clear()
                 if event.get("is_error"):
-                    self._agents.clear()
+                    # A parent error is not a child termination receipt. Only
+                    # keep native jobs with identity on a bound workflow step.
+                    self._agents = {key: a for key, a in self._agents.items()
+                                    if self.scope and a.confirmed and a.task_id}
             elif kind in ("assistant", "user"):
                 self._tool_event(event, now)
 
+        if self._agents:
+            self._completion = None
+        if finished:
+            key, origin = finished
+            ok = event.get("status") == "completed"
+            if origin:
+                self._inherited_failure |= not ok
+                if not self._agents and not self._inherited_failure:
+                    self._completion = (run_id, generation, now_iso())
+            diagnostics.record("DEBUG" if ok else "WARNING", "runtime", "background_result",
+                               run_id=origin or run_id, state=event.get("status"), operation=key)
+        self._publish(run_id, generation)
+        return (origin or run_id, key) if finished else None
+
+    def _publish(self, run_id: str, generation: int) -> None:
         last = max((a for a in self._agents.values() if a.confirmed),
                    key=self._deadline, default=None)
         expiry = ""
@@ -113,18 +208,13 @@ class BackgroundWait:
             expiry = ("absolute_timeout" if deadline == last.started + config.DELEGATION_WAIT_SECONDS
                       else "quiet_timeout")
         self._snapshot = (run_id, generation, deadline, expiry)
-        if finished:
-            ok = event.get("status") == "completed"
-            diagnostics.record("DEBUG" if ok else "WARNING", "runtime", "background_result",
-                               run_id=run_id, state=event.get("status"), operation=finished)
-        return (run_id, finished) if finished else None
 
     @staticmethod
     def _deadline(agent: _Agent) -> float:
         return min(agent.progress + QUIET_SECONDS,
                    agent.started + config.DELEGATION_WAIT_SECONDS)
 
-    def _task_event(self, event: dict, now: float) -> str | None:
+    def _task_event(self, event: dict, now: float) -> tuple[str, str | None] | None:
         task = str(event.get("task_id") or "")
         key = str(event.get("tool_use_id") or "")
         if not key and task:
@@ -135,13 +225,13 @@ class BackgroundWait:
         if subtype == "task_started" and event.get("task_type") == "local_agent":
             self._agents.setdefault(key, _Agent(now, now, task))
         agent = self._agents.get(key)
-        if not agent or (task and agent.task_id and task != agent.task_id):
+        if not agent or ((task or agent.origin) and agent.task_id and task != agent.task_id):
             return
         if subtype == "task_notification" and event.get("status") in (
                 "completed", "failed", "stopped", "cancelled", "canceled"):
             self._agents.pop(key)
             self._unflagged_calls.discard(key)
-            return key
+            return key, agent.origin
         elif subtype in ("task_started", "task_progress") and now < self._deadline(agent):
             agent.confirmed = True
             agent.task_id = task or agent.task_id
@@ -180,7 +270,9 @@ class BackgroundWait:
                     if single_receipt:
                         self._agents.setdefault(key, _Agent(now, now))
                 agent = self._agents.get(key)
-                if not agent:
+                if not agent or agent.origin:
+                    # An inherited native job completes via task_notification,
+                    # not a colliding tool_result from the new turn.
                     continue
                 if event.get("is_error") or block.get("is_error") or result.get("status") in (
                         "completed", "failed", "stopped", "cancelled", "canceled"):
@@ -211,11 +303,21 @@ class TurnOutput:
         self._owner = (None, 0)
         self._pending: set[str] = set()
         self._snapshot = None
+        self._wake_id: str | None = None
+        self._acted = False
 
-    def begin(self, run_id: str | None, generation: int) -> None:
+    def begin(self, run_id: str | None, generation: int, *,
+              wake_id: str | None = None) -> None:
+        self._wake_id = wake_id
+        self._acted = False
         self._snapshot = None
         self._owner = (run_id, generation)
         self._pending.clear()
+
+    def wake_receipt(self, run_id: str | None, generation: int) -> tuple[str | None, bool]:
+        if self._owner != (run_id, generation):
+            return None, False
+        return self._wake_id, self._acted
 
     def at(self, run_id: str, generation: int) -> str | None:
         receipt = self._snapshot
@@ -229,6 +331,11 @@ class TurnOutput:
             return
         if not run_id or self._owner != (run_id, generation) or event.get("parent_tool_use_id"):
             return
+        if (event.get("type") == "assistant" and isinstance(event.get("message"), dict)
+                and event["message"].get("content")):
+            # A tool invocation, text or thinking is work even if result
+            # usage is absent or explicitly zero. Never retain its content.
+            self._acted = True
         kind = event.get("type")
         if kind == "result":
             self._pending.clear()

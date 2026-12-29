@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from functools import cached_property
 
 from .. import config, db, diagnostics, request_context, run_status
-from ..services import canonical_steps
+from ..services import attempt_cleanup, canonical_steps, step_runtime
 from ..services import daemon as daemon_service
 from ..services import daemon_common
 from ..services import dispatch as dispatch_service
@@ -22,10 +22,9 @@ from ..services import ledger
 from ..services import rework, runs as runs_service
 from ..services import slice_decisions
 from ..services import step_recovery, workflow_common
-from ..services import step_wake_budget
+from ..services import step_wake_budget, wake_accounting
 from ..services import tasks as tasks_service
 from ..services import workflow as workflow_service
-from ..services import workflow_state
 from ..util import ConflictError, parse_utc, seconds_since
 from .workflow_candidates import WorkflowCandidates
 
@@ -49,10 +48,10 @@ class AdvancePhases:
         leases.reap_expired(conn)
         # A holder that never renewed loses the step; the retry path re-dispatches
         # with a new fence so a zombie run cannot submit.
-        for wid, step_id in canonical_steps.expired_lease_steps(conn):
+        for wid, step_id, run_id in canonical_steps.expired_attempts(conn):
             workflow_service.fail_step(
                 conn, wid, step_id,
-                "lease_expired", "environment", failure_class="lease_expired",
+                "lease_expired", "environment", failure_class="lease_expired", expected_run_id=run_id,
                 daemon=self._get_daemon())
         # #505: automatic evidence remediation before failed-Slice escalation
         # so deterministic missing-context Slices never become HumanTodos.
@@ -166,7 +165,8 @@ class AdvancePhases:
                 if fc in ("platform_timeout", "spawn_error", "runtime_env_error")
                 else "agent_error")
             workflow_service.fail_step(conn, wid, sid, reason, category,
-                                       failure_class=fc, daemon=self._get_daemon())
+                                       failure_class=fc, daemon=self._get_daemon(),
+                                       expected_run_id=run_id)
         self._nudge_stalled(conn)
 
     def _waiting_for_busy_role(self, conn, task_id: str, role: str,
@@ -247,10 +247,16 @@ class AdvancePhases:
                 return True
         return False
 
+    @cached_property
+    def _background_probes(self) -> step_runtime.ProbeWindow:
+        return step_runtime.ProbeWindow()
+
     def _nudge_stalled(self, conn) -> None:
         """步骤 run 挂起且长时间无活动 → 唤醒角色续跑；超过上限交给自动恢复（退避重排队）。"""
         now = datetime.now(timezone.utc)
-        for r in canonical_steps.watchdog_rows(conn):
+        rows = canonical_steps.watchdog_rows(conn)
+        self._background_probes.retain(rows)
+        for r in rows:
             rs = r["run_status"]
             if self._awaiting_external_work(
                     conn, r["run_id"], r["role_slug"],
@@ -263,9 +269,17 @@ class AdvancePhases:
                 continue
             # run 丢失/已结束但步骤仍 running：重置为 pending，让 advance 重新启动
             if rs is None or rs == "completed":
-                step_recovery.requeue_step(
+                requeued = step_recovery.requeue_step(
                     conn, r["workflow_id"], r["step_id"],
-                    cause=step_recovery.ORPHANED_RUN, now=now.isoformat())
+                    cause=step_recovery.ORPHANED_RUN, now=now.isoformat(),
+                    expected_run_id=str(r["run_id"] or ""))
+                # A completed parent may leave a background writer behind.
+                # Surface the blocked retry once, so it can be reviewed.
+                if not requeued and attempt_cleanup.unresolved(conn, r["run_id"]):
+                    workflow_service.fail_step(
+                        conn, r["workflow_id"], r["step_id"], attempt_cleanup.REVIEW,
+                        failure_class=attempt_cleanup.UNCONFIRMED,
+                        daemon=self._get_daemon(), expected_run_id=r["run_id"])
                 conn.commit()
                 continue
             # 重启恢复已达上限（environment + recovery_exhausted）：等人工处理，
@@ -318,52 +332,53 @@ class AdvancePhases:
             output = False
             if r["run_suspend_kind"] == "idle":
                 mgr = self._get_daemon()
-                waiting = getattr(mgr, "waiting_for_background_agents", None)
-                if (getattr(mgr, "enabled", False) and callable(waiting)
-                        and waiting(r["role_slug"], r["run_id"]) is True):
+                action = self._background_probes.inspect(
+                    mgr, r["role_slug"], r["run_id"], self._monotonic())
+                if action is step_runtime.Action.REVIEW:
+                    workflow_service.fail_step(
+                        conn, r["workflow_id"], r["step_id"],
+                        "后台进程探测持续失败，需核对旧执行和工作区",
+                        failure_class=attempt_cleanup.UNCONFIRMED,
+                        daemon=mgr, expected_run_id=r["run_id"])
+                if action is not step_runtime.Action.CONTINUE:
                     continue
                 receipt = getattr(mgr, "turn_output_at", None)
                 if callable(receipt) and getattr(mgr, "enabled", False):
                     stamp = parse_utc(receipt(r["role_slug"], r["run_id"]))
                     baseline = parse_utc(r["last_nudge_at"] or r["started_at"])
                     output = bool(stamp and baseline and baseline < stamp <= now)
+            if wake_accounting.in_flight(conn, r["run_id"], now):
+                continue
+            if (r["run_suspend_kind"] == "idle"
+                    and step_runtime.completion_pending(conn, r, mgr, now)):
+                continue
+            if wake_accounting.exhausted(conn, r):
+                workflow_service.fail_step(
+                    conn, r["workflow_id"], r["step_id"],
+                    "多次唤醒未投递或模型未执行，请检查运行时和服务商后重试",
+                    wake_accounting.DELIVERY_EXHAUSTED,
+                    failure_class=wake_accounting.DELIVERY_EXHAUSTED,
+                    daemon=self._get_daemon(), expected_run_id=r["run_id"])
+                continue
             nudge_count = int(r["nudge_count"] or 0)
             recovery_count = int(r["recovery_count"] or 0)
             run_failure = r["run_failure_class"]
             provider = (run_failure if run_failure in
                         failure_taxonomy.PROVIDER_LIMIT_FAILURE_CLASSES else None)
-            # #370: one total wake budget per step. Before nudging again,
-            # refuse when the nudge would exceed it; the step fails with a
-            # non-retryable class and one human escalation, and the watchdog
-            # never touches it again (it is no longer running).
-            wake_exempt = durable_recovery.recovery_policy(
-                r["failure_reason"]).wake_budget_exempt
-            if (config.STEP_WAKE_BUDGET_ENFORCE
-                    and not wake_exempt
-                    and step_wake_budget.nudge_exhausted(
-                        nudge_count, recovery_count)):
-                failure_class = provider or step_wake_budget.FAILURE_CLASS
+            failure_class = step_runtime.wake_failure(
+                nudges=nudge_count, recoveries=recovery_count,
+                exempt=durable_recovery.recovery_policy(r["failure_reason"]).wake_budget_exempt,
+                run_failure=run_failure, provider=provider, output=output)
+            if failure_class:
+                if failure_class == step_wake_budget.FAILURE_CLASS:
+                    used = step_wake_budget.units(nudge_count, recovery_count)
+                    reason = f"步骤唤醒预算耗尽：{used}/{config.STEP_WAKE_BUDGET} 次唤醒后仍未提交"
+                else:
+                    reason = f"步骤停滞：{nudge_count} 次唤醒后仍未提交"
                 workflow_service.fail_step(
-                    conn, r["workflow_id"], r["step_id"],
-                    f"步骤唤醒预算耗尽：{step_wake_budget.units(nudge_count, recovery_count)}"
-                    f"/{config.STEP_WAKE_BUDGET} 次唤醒后仍未提交",
+                    conn, r["workflow_id"], r["step_id"], reason,
                     failure_class, failure_class=failure_class,
-                    daemon=self._get_daemon())
-                continue
-            # A new output receipt can extend this attempt, never the total
-            # wake budget. Without a hard cap retain the legacy attempt limit.
-            # Even after an exempt outage, bound output-based nudges themselves.
-            can_continue = (
-                output and not run_failure and config.STEP_MAX_NUDGES > 0
-                and config.STEP_WAKE_BUDGET_ENFORCE and config.STEP_WAKE_BUDGET > 0
-                and not step_wake_budget.nudge_exhausted(nudge_count, 0))
-            if nudge_count >= config.STEP_MAX_NUDGES and not can_continue:
-                failure_class = provider or "step_stalled"
-                workflow_service.fail_step(
-                    conn, r["workflow_id"], r["step_id"],
-                    f"步骤停滞：{nudge_count} 次唤醒后仍未提交",
-                    failure_class, failure_class=failure_class,
-                    daemon=self._get_daemon())
+                    daemon=self._get_daemon(), expected_run_id=r["run_id"])
                 continue
             # 放行 nudge 前再清一次过期标记，避免 resolver 与本路径双投递。
             dispatch_service.expire_stale_context_returns(conn, r["run_id"])
@@ -387,22 +402,24 @@ class AdvancePhases:
                           "满足验收条件后提交，无法继续时说明阻塞原因并请求协助。")
             else:
                 detail = "请先检查最近反馈是否已处理，再继续或提交。"
-            dispatch_service.append_wake_note(
-                conn, r["run_id"],
-                f"[{marker}] 步骤 {r['step_id']} 已超过 "
-                f"{int(nudge_seconds)} 秒未提交；{detail}",
-                once_marker=marker)
+            wake_id = wake_accounting.reserve(
+                conn, r, f"[{marker}] 步骤 {r['step_id']} 已超过 "
+                f"{int(nudge_seconds)} 秒未提交；{detail}", now)
             conn.commit()
-            if not self._pump(r["run_id"], "resume"):
+            if not wake_id:
                 continue
-            workflow_state.record_step_nudge(
-                conn, r["workflow_id"], r["step_id"], now=now.isoformat())
+            if not self._pump(r["run_id"], "resume"):
+                wake_accounting.settle(conn, r["run_id"], wake_id, "pump_failed")
+                continue
+            wake_accounting.pumped(conn, r["run_id"], wake_id)
             ledger.emit_audit(
                 conn, role_slug=r["role_slug"],
                 task_id=r["task_id"],
                 action="step_nudge",
                 payload=__import__("json").dumps({"workflow_id": r["workflow_id"],
                                            "step_id": r["step_id"],
+                                           "run_id": r["run_id"],
+                                           "wake_id": wake_id,
                                            "output_observed": output}, ensure_ascii=False),
                 now=now.isoformat())
             conn.commit()

@@ -1397,9 +1397,64 @@ class DeliveryQueueMixin(DeliveryWriterMixin):
             "<!-- ANVIL:UNREAD_END -->")
         return text[:start] + block + text[end:]
 
+    @staticmethod
+    def _bind_background_wait(conn, r: _Role, item: _Queued):
+        """Carry observation only across adjacent automatic recoveries.
+
+        A persistent process releases current_run_id on idle. Neither its PID
+        nor the role name alone establishes ownership of a successor run.
+        """
+        from . import canonical_steps, step_recovery
+        from .background_wait import DeliveryScope
+
+        wait = r.background_wait
+        prior = wait.owner(r.proc_generation)
+        row = (conn.execute(
+            "SELECT r.log_path, r.step_id, r.workflow_id, r.task_id, r.role_slug, "
+            "r.stage, r.cycle_key, w.execution_no FROM runs r "
+            "LEFT JOIN workflows w ON w.id=r.workflow_id AND w.task_id=r.task_id "
+            "WHERE r.id=?", (item.run_id,)).fetchone() if item.run_id else None)
+        scope = predecessor = None
+        if (row and row["step_id"] and row["workflow_id"] and row["task_id"]
+                and row["task_id"] == item.task_id and row["role_slug"] == r.role
+                and row["execution_no"] is not None and r.context_key and r.proc):
+            scope = DeliveryScope(
+                row["task_id"], row["workflow_id"], row["execution_no"], row["step_id"],
+                r.role, row["stage"], row["cycle_key"], r.context_key,
+                r.sandbox_instance_id, id(r.proc))
+            if prior and prior != item.run_id and scope == wait.scope:
+                # Canonical Slice wins, including loop-only rows. Require this
+                # exact run's live lease and its immediately preceding fence.
+                previous = conn.execute(
+                    "SELECT old.id FROM runs r "
+                    "JOIN workflows w ON w.id=r.workflow_id AND w.status='running' "
+                    f"{canonical_steps.RUN_BINDING_JOINS} "
+                    "JOIN leases l ON l.id=COALESCE(c.lease_id,s.lease_id) "
+                    "AND l.resource_type='step' AND l.resource_key=r.workflow_id||':'||r.step_id "
+                    "AND l.fence=COALESCE(c.fence_token,s.fence_token) "
+                    "AND l.status='active' AND l.expires_at>? AND l.holder=r.role_slug "
+                    "AND l.run_id=r.id "
+                    "JOIN leases p ON p.resource_type=l.resource_type "
+                    "AND p.resource_key=l.resource_key AND p.fence=l.fence-1 "
+                    "AND p.status='released' AND p.run_id=? "
+                    "JOIN runs old ON old.id=p.run_id AND old.status='failed' "
+                    "WHERE r.id=? AND r.status='running' "
+                    "AND COALESCE(c.status,s.status)='running' "
+                    "AND COALESCE(c.run_id,s.run_id)=r.id "
+                    "AND COALESCE(c.last_cause,s.last_cause) IN (?,?) "
+                    "AND COALESCE(c.recovery_count,s.recovery_count)>0",
+                    (now_iso(), prior, item.run_id, step_recovery.AUTO_RETRY,
+                     step_recovery.FAILED_AUTO_RETRY)).fetchone()
+                if previous:
+                    predecessor = previous["id"]
+        wait.bind_delivery(item.run_id, r.proc_generation, scope, r.session_id,
+                           predecessor=predecessor)
+        return row
+
     def _send_locked(self, conn, r: _Role, item: _Queued) -> bool:
         # 状态门禁：队列项可能在排队期间被 scheduler/治理置为终态或 HITL 态。
         from . import runs as runs_service
+        self._apply_context_resets(r)
         status_before, item.drop_reason = self._delivery_status(conn, item.run_id)
         if item.drop_reason:
             return False
@@ -1550,8 +1605,11 @@ class DeliveryQueueMixin(DeliveryWriterMixin):
 
         r.busy = True
         r.busy_since = time.time()
-        r.turn_output.begin(item.run_id, r.proc_generation)
-        r.background_wait.bind(item.run_id, r.proc_generation)
+        from . import wake_accounting
+        r.turn_output.begin(
+            item.run_id, r.proc_generation,
+            wake_id=wake_accounting.receipt_id(expected_wake_note) if consume_wake_note else None)
+        row = self._bind_background_wait(conn, r, item)
         r.current_run_id = item.run_id
         r.current_task_id = item.task_id
         if item.run_id and r.sandbox_instance_id:
@@ -1560,8 +1618,6 @@ class DeliveryQueueMixin(DeliveryWriterMixin):
                     conn, item.run_id, r.sandbox_instance_id)
             except Exception:  # noqa: BLE001 —— 观测列写入失败不阻断投递
                 pass
-        row = (conn.execute("SELECT log_path, step_id FROM runs WHERE id=?",
-                            (item.run_id,)).fetchone() if item.run_id else None)
         r.current_log_path = row["log_path"] if row else None
         r.current_step_id = row["step_id"] if row else None
         r.last_step_id = r.current_step_id

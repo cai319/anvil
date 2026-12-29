@@ -17,7 +17,7 @@ from dataclasses import dataclass
 
 from .. import slo_metrics
 from ..util import ConflictError
-from . import canonical_steps, leases, workflow_state
+from . import attempt_cleanup, canonical_steps, leases, workflow_state
 from .rework_observability import (
     REWORK_DECISION_CAUSE, REWORK_RESET_CAUSE, REWORK_TARGET_CAUSE,
 )
@@ -319,6 +319,7 @@ def requeue_step(
     rework_count: int | None = None,
     rework_round: int | None = None,
     details: dict | None = None,
+    expected_run_id: str | None = None,
 ) -> bool:
     """CAS one step back to ``pending`` according to the cause policy.
 
@@ -331,6 +332,13 @@ def requeue_step(
         cause, policy, retry=retry, feedback=feedback,
         rework_count=rework_count, rework_round=rework_round)
     step_row = canonical_steps.get_step_row(conn, workflow_id, step_id)
+    current_run = str((step_row or {}).get("run_id") or "")
+    if expected_run_id is not None and current_run != expected_run_id:
+        return False
+    if cause == HUMAN_RETRY:
+        attempt_cleanup.require_stopped(conn, current_run)
+    elif attempt_cleanup.unresolved(conn, current_run):
+        return False
     row = None
     if step_row is not None:
         wf = conn.execute(
@@ -359,7 +367,7 @@ def requeue_step(
         )
     changed = workflow_state.transition_step(
         conn, workflow_id, step_id, "pending",
-        from_statuses=policy.from_statuses,
+        from_statuses=policy.from_statuses, expected_run_id=current_run,
         status_exclude=policy.status_exclude,
         allow_any_status=policy.allow_any_status,
         allow_terminal_source=policy.allow_terminal_source,

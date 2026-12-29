@@ -301,14 +301,16 @@ class SubagentTrackerMixin:
         except Exception:  # noqa: BLE001 —— 观测失败不影响角色执行
             pass
 
-    def active_subagent_ids(self, run_id: str) -> set[str]:
+    def active_subagent_ids(self, run_id: str, *, background_only: bool = False) -> set[str]:
         """该 run 在当前进程内仍存活的 tool_use id；Anvil 只用于观测收尾判定。"""
         with self._guard:
             roles = list(self._roles.values())
         for r in roles:
+            if background_only and not r.background_wait.owner(r.proc_generation):
+                continue
             with r.lock:
-                pending = r.background_wait.pending(run_id, r.proc_generation)
-                if r.current_run_id == run_id:
+                pending = r.background_wait.pending_for_origin(run_id, r.proc_generation)
+                if not background_only and r.current_run_id == run_id:
                     return pending | {
                         tid for tid, info in r.active_subagents.items()
                         if info.get("status") == "running"}

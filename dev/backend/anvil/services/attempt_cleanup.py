@@ -4,6 +4,7 @@ from __future__ import annotations
 import sqlite3
 
 from ..db import open_conn
+from ..util import ConflictError
 
 UNCONFIRMED = "cleanup_unconfirmed"
 REVIEW = "先确认旧执行已停止并核查工作区完整性，避免重复写入。"
@@ -46,3 +47,9 @@ def unresolved(conn: sqlite3.Connection, run_id: str | None) -> bool:
     return bool(run_id and conn.execute(
         "SELECT 1 FROM run_cleanup_pending WHERE run_id=? LIMIT 1",
         (run_id,)).fetchone())
+
+
+def require_stopped(conn: sqlite3.Connection, run_id: str | None) -> None:
+    """Manual retry and process restart must observe the same writer fence."""
+    if unresolved(conn, run_id):
+        raise ConflictError(f"{UNCONFIRMED}: {REVIEW}")

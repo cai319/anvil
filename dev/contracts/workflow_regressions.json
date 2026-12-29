@@ -1,0 +1,868 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "C09-background-idle-rss",
+      "issue": "父回合空闲后仍有慢子代理，进程被错误回收或消耗唤醒预算。仅可由当前执行下有效的活动证据延长等待。",
+      "verification": [
+        "tests/test_step_watchdog.py::test_idle_parent_keeps_children_across_rss_pressure_and_wake_ticks",
+        "tests/test_step_watchdog.py::test_only_identified_progress_extends_wait_and_never_past_cap",
+        "tests/test_step_watchdog.py::test_watchdog_reclaims_expired_or_invalid_background_wait",
+        "tests/test_step_watchdog.py::test_progress_replay_does_not_hide_silence_or_drop_late_receipt",
+        "tests/test_step_watchdog.py::test_unflagged_async_receipt_cannot_cross_boundaries",
+        "tests/test_subagent.py::test_late_result_requires_matching_generation_and_session",
+        "tests/test_subagent.py::test_late_tool_result_keeps_interrupted_but_records_result"
+      ]
+    },
+    {
+      "id": "C10-handoff-ownership",
+      "issue": "换 run 后只允许有执行归属证据的后台等待延续。不能转移写入权、误领回执或无界延长等待。",
+      "verification": [
+        "tests/test_runtime_continuity.py::test_c10_idle_recovery_keeps_wait_without_charging_or_reassigning_results",
+        "tests/test_runtime_continuity.py::test_recovery_does_not_cross_ownership_boundary",
+        "tests/test_runtime_continuity.py::test_parent_error_and_recovery_do_not_renew_child_deadline",
+        "tests/test_runtime_continuity.py::test_reaper_keeps_only_confirmed_children_under_original_run",
+        "tests/test_runtime_continuity.py::test_real_idle_failure_redispatch_and_delivery_keep_native_jobs",
+        "tests/test_runtime_continuity.py::test_invalid_or_stale_notifications_cannot_wake_successor",
+        "tests/test_runtime_continuity.py::test_cold_reset_is_transactional_and_never_waits_for_busy_role",
+        "tests/test_workflow_incidents.py::test_probe_loss_is_bounded_and_does_not_spend_wakes",
+        "tests/test_workflow_incidents.py::test_c10_children_finished_at_budget_limit"
+      ]
+    },
+    {
+      "id": "C10-empty-resume",
+      "issue": "空转、工具执行和统计缺失应分开。过期快照与迟到通知不能重复计费，持续未执行应有上限。",
+      "verification": [
+        "tests/test_wake_accounting.py::test_only_confirmed_empty_result_is_free",
+        "tests/test_wake_accounting.py::test_watchdog_delivery_and_result",
+        "tests/test_wake_accounting.py::test_replayed_snapshot_and_late_result_cannot_debit_or_credit_new_work",
+        "tests/test_wake_accounting.py::test_repeated_non_execution_stops_at_delivery_limit",
+        "tests/test_wake_accounting.py::test_c10_two_empty_resumes_then_work_costs_one_unit",
+        "tests/test_wake_accounting.py::test_active_delivery_cannot_exhaust_reserved_last_wake",
+        "tests/test_wake_accounting.py::test_existing_v5_db_gets_empty_wake_table_and_retains_history",
+        "tests/test_wake_accounting.py::test_concurrent_scheduler_and_receipt_cas",
+        "tests/test_wake_accounting.py::test_pump_exception_after_enqueue_does_not_grant_a_free_duplicate"
+      ]
+    },
+    {
+      "id": "C10-stream-error",
+      "issue": "上游响应流解码中断应走有界的基础设施恢复，不能仅凭退出码或非终止日志改写失败类型。",
+      "verification": [
+        "tests/test_workflow_incidents.py::test_c10_stream_error_uses_bounded_infrastructure_recovery",
+        "tests/test_workflow_incidents.py::test_stream_error_requires_terminal_provider_evidence"
+      ]
+    },
+    {
+      "id": "C10-late-evidence",
+      "issue": "换绑或旧执行结束后，迟到的失败事件、重试与成果均不能直接覆盖新执行。",
+      "verification": [
+        "tests/test_workflow_incidents.py::test_stale_failure_cannot_kill_replacement",
+        "tests/test_workflow_incidents.py::test_requeue_checks_binding_at_write_time",
+        "tests/test_workflow_incidents.py::test_writer_fence_covers_failure_scan_and_manual_retry",
+        "tests/test_workflow_incidents.py::test_missing_receipt_requires_explicit_review_of_unchanged_writer_set",
+        "tests/test_workflow_incidents.py::test_late_completion_needs_current_run_and_new_submission"
+      ]
+    },
+    {
+      "id": "S3-wake-budget-manual-retry",
+      "issue": "唤醒预算耗尽的旧失败应停止自动重复恢复，人工重试可重新排队，不误关同键历史待办。",
+      "verification": [
+        "tests/test_workflow_incidents.py::test_s3_old_budget_stop_requires_one_explicit_retry",
+        "tests/test_step_wake_budget.py::test_nudge_over_total_wake_budget_fails_and_escalates_once",
+        "tests/test_step_wake_budget.py::test_manual_retry_after_wake_budget_exhaustion",
+        "tests/test_step_wake_budget.py::test_retry_closes_only_the_steps_own_escalation",
+        "tests/test_step_wake_budget.py::test_retry_leaves_mismatched_historical_escalation_open",
+        "tests/test_unified_durable_recovery.py::test_duplicate_human_retry_is_idempotent",
+        "tests/test_step_recovery.py::test_human_retry_cas_failure_has_no_side_effects"
+      ]
+    },
+    {
+      "id": "interrupted-writer-527",
+      "issue": "工作区旧写入未确认停止时禁止重派，旧执行的回执不能授权其他任务。",
+      "verification": [
+        "tests/test_attempt_cleanup.py::test_unconfirmed_cleanup",
+        "tests/test_attempt_cleanup.py::test_cleanup_receipt_isolation",
+        "tests/test_step_lease_renewal.py::test_stall_probe_cannot_reconcile_a_replaced_native_session",
+        "tests/test_unified_durable_recovery.py::test_wrong_owner_or_fence_cannot_renew_release_or_complete_lease"
+      ]
+    },
+    {
+      "id": "cancel-submit-requeue-races",
+      "issue": "取消与提交、恢复竞争时保留终态，过期租约不能提交，条件更新失败不释放其他人的租约。",
+      "verification": [
+        "tests/graph/test_state_cas.py::test_cancel_prevents_concurrent_submit",
+        "tests/graph/test_state_cas.py::test_cancel_wins_over_concurrent_projection",
+        "tests/api/test_run_release_cas.py::test_release_does_not_revive_terminal_run",
+        "tests/test_workflow_lock_critical.py::test_concurrent_submit_same_step_only_one_wins",
+        "tests/test_workflow_leases.py::test_stale_or_expired_lease_rejects_submit",
+        "tests/test_step_recovery.py::test_dispatch_abort_cas_failure_does_not_release_lease"
+      ]
+    },
+    {
+      "id": "restart-pause-outage",
+      "issue": "重启恢复、暂停、网络抖动和配额耗尽应按各自规则恢复，避免重复派发、预算透支或重复升级。",
+      "verification": [
+        "tests/test_workflow_pause_terminate.py::test_pause_workflow_suspends_runs_without_switching_versions",
+        "tests/test_step_watchdog.py::test_restart_owns_backoff_even_if_idle_watchdog_is_due",
+        "tests/test_unified_durable_recovery.py::test_restart_failure_preserves_consumed_budget",
+        "tests/test_unified_durable_recovery.py::test_provider_failure_uses_unified_retry_and_preserves_provider_card",
+        "tests/test_lease_outage_resilience.py::test_network_outage_evidence_classifies_transient_failure",
+        "tests/test_lease_outage_resilience.py::test_transient_lease_failure_does_not_burn_wake_budget",
+        "tests/test_lease_outage_resilience.py::test_scheduler_stall_gap_reconciles_expired_lease_for_live_run"
+      ]
+    },
+    {
+      "id": "delegation-lineage-deduplication",
+      "issue": "重复请求不能重复委派。子任务提交只唤醒正确父步骤，旧轮次不阻塞，新子任务不能掩盖超时的同级任务。",
+      "verification": [
+        "tests/api/test_delegation.py::test_duplicate_delegation_creation_is_idempotent",
+        "tests/api/test_delegation.py::test_old_execution_delegation_does_not_block_task_submit",
+        "tests/api/test_delegation.py::test_delegation_submit_enqueues_parent_step_wake",
+        "tests/api/test_delegation_request.py::test_parent_consumes_request_and_lineage_is_exposed",
+        "tests/test_step_watchdog.py::test_new_delegation_does_not_hide_expired_sibling",
+        "tests/test_delegation_closeout.py::test_closeout_retry_is_idempotent_and_does_not_duplicate_wake",
+        "tests/test_child_handoff.py::test_current_step_role_wins_after_rebinding",
+        "tests/test_dispatch_task.py::test_dispatch_is_idempotent_for_same_request"
+      ]
+    },
+    {
+      "id": "dispatch-capacity-and-fairness",
+      "issue": "派发前复核并发容量及状态，失败或等待只阻断相关执行，空闲角色和独立分支可继续工作。",
+      "verification": [
+        "tests/test_dispatch_plan.py::test_role_capacity_and_parallel_independent_lanes",
+        "tests/test_dispatch_plan.py::test_commit_checks_cross_workflow_capacity_without_blocking_free_roles",
+        "tests/test_dispatch_plan.py::test_workflow_paused_before_write_lock_does_not_start_a_slice",
+        "tests/test_dispatch_plan.py::test_dispatch_rejects_stale_plan_without_any_side_effects",
+        "tests/test_dispatch_plan.py::test_commit_failure_rolls_back_every_planned_dispatch",
+        "tests/test_unified_durable_recovery.py::test_pending_human_decisions_do_not_starve_later_failures",
+        "tests/test_step_watchdog.py::test_probe_error_does_not_kill_run_or_block_sibling"
+      ]
+    },
+    {
+      "id": "handoff-delivery-ack",
+      "issue": "投递成功才推进游标和确认交接，失败保留待投递上下文。热会话增量交接一次，管道阻塞不拖住其他角色。",
+      "verification": [
+        "tests/test_delivery_queue.py::test_queue_ack_advances_cursor_and_clears_pending_after_accept",
+        "tests/test_delivery_queue.py::test_queue_failed_delivery_keeps_handoff_pending_and_cursor",
+        "tests/test_context_delivery.py::test_warm_generic_task_is_delta_only",
+        "tests/test_context_delivery.py::test_warm_slice_path_injects_handoff_once",
+        "tests/test_context_delivery.py::test_missing_required_fails_closed_no_legacy",
+        "tests/test_delivery_writer.py::test_real_pipe_stall_does_not_block_other_roles_or_ack",
+        "tests/test_delivery_writer.py::test_flush_fenced_on_owner_change",
+        "tests/test_run_delivery_retry.py::test_failed_queued_delivery_schedules_backoff_retry_then_delivers_once"
+      ]
+    },
+    {
+      "id": "execution-identity-evidence",
+      "issue": "同名轮次、重用任务和旧证据不能授权当前提交。验证材料仅在完整且匹配当前执行后接纳。",
+      "verification": [
+        "tests/test_v189_reconciliation.py::test_shared_cycle_does_not_prove_an_event_belongs_to_the_run",
+        "tests/test_v189_reconciliation.py::test_missing_run_and_reused_task_are_not_proof_of_external_delivery",
+        "tests/test_workflow_handoff_189.py::test_parallel_handoff_preserves_run_ownership_and_pinned_roles",
+        "tests/test_loop_replay_189.py::test_parallel_reviews_join_before_verify_and_final_report",
+        "tests/test_slice_evidence_runtime.py::test_submit_rejects_missing_requirement_and_allows_same_run_resubmit",
+        "tests/test_slice_evidence_runtime.py::test_acceptance_evidence_binds_contract_and_candidate_change_invalidates",
+        "tests/test_evidence_remediation.py::test_interrupted_attempt_rolls_back_runs_and_budget",
+        "tests/test_deterministic_context_failure.py::test_failed_context_run_keeps_reason_and_skips_wake_budget"
+      ]
+    },
+    {
+      "id": "history-topic-01",
+      "issue": "引擎验收与检查锁定",
+      "related_issues": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+      "verification": [
+        "tests/test_slice_spec_red_run.py::test_scope_submit_accepts_spec_and_runs_test_kind_check",
+        "tests/test_slice_spec_red_run.py::test_runtime_slice_scope_requires_slice_spec",
+        "tests/test_slice_spec_red_run.py::test_scope_submit_quota_failure_rolls_back_partial_jobs",
+        "tests/test_slice_spec_red_run.py::test_scope_submit_rejects_invalid_spec",
+        "tests/test_slice_spec_red_run.py::test_red_run_failures_are_harness_error",
+        "tests/test_slice_spec_red_run.py::test_scope_submit_creates_command_and_file_assert_jobs_records_manual",
+        "tests/test_slice_spec_red_run.py::test_scope_submit_rejects_command_without_exit_code",
+        "tests/test_slice_spec_red_run.py::test_command_check_declared_red_exit_classifies_valid_red",
+        "tests/test_slice_spec_red_run.py::test_command_check_other_exit_is_harness_error",
+        "tests/test_slice_spec_red_run.py::test_file_assert_missing_report_is_trivial_red",
+        "tests/test_slice_spec_red_run.py::test_file_assert_matching_report_is_green",
+        "tests/test_slice_spec_red_run.py::test_file_assert_content_mismatch_is_valid_red"
+      ]
+    },
+    {
+      "id": "history-topic-02",
+      "issue": "运行环境与配置核对",
+      "related_issues": [14, 15, 16, 17, 18, 19],
+      "verification": [
+        "tests/test_runtime_canary.py::test_canary_uses_five_part_cache_key",
+        "tests/test_runtime_canary.py::test_canary_failure_is_cached_and_force_reruns",
+        "tests/test_runtime_canary.py::test_canary_env_matches_role_contract_and_strips_agent_shell",
+        "tests/test_runtime_canary.py::test_real_adapter_command_forces_bash_tool",
+        "tests/test_runtime_canary.py::test_claude_adapter_only_accepts_actual_bash_side_effect",
+        "tests/test_runtime_canary.py::test_host_unsafe_is_not_evidence",
+        "tests/test_runtime_canary.py::test_runtime_without_adapter_is_unavailable",
+        "tests/test_runtime_canary.py::test_dispatch_guard_refuses_unavailable_runtime",
+        "tests/test_runtime_canary.py::test_dispatch_guard_allows_host_unsafe_for_tests",
+        "tests/test_runtime_canary.py::test_capability_matrix_exposes_cached_failure",
+        "tests/test_runtime_canary.py::test_upgrade_env_contract_invalidates_frozen_policy_canary_cache",
+        "tests/test_runtime_canary.py::test_dispatch_guard_reruns_canary_after_env_contract_upgrade",
+        "tests/test_runtime_canary.py::test_codex_adapter_is_registered",
+        "tests/test_runtime_canary.py::test_codex_command_uses_yaml_canary_args",
+        "tests/test_runtime_canary.py::test_codex_marker_command_uses_powershell_on_windows",
+        "tests/test_runtime_canary.py::test_codex_marker_command_keeps_printf_on_posix",
+        "tests/test_runtime_canary.py::test_codex_command_prompt_uses_powershell_on_windows",
+        "tests/test_runtime_canary.py::test_codex_command_prompt_keeps_printf_on_posix",
+        "tests/test_runtime_canary.py::test_codex_verify_accepts_powershell_command_event",
+        "tests/test_runtime_canary.py::test_codex_verify_distinguishes_failed_command_from_missing_tool",
+        "tests/test_runtime_canary.py::test_codex_verify_requires_marker_and_command_event",
+        "tests/test_runtime_canary.py::test_canary_timeout_comes_from_runtime_definition",
+        "tests/test_runtime_canary.py::test_pre_upgrade_canary_row_without_env_contract_is_not_reused",
+        "tests/test_runtime_canary.py::test_capability_matrix_ignores_evidence_from_other_env_contract",
+        "tests/test_runtime_canary.py::test_probe_cli_version_keeps_prerelease_from_nested_probe",
+        "tests/test_runtime_canary.py::test_probe_cli_version_default_regex_keeps_prerelease",
+        "tests/test_runtime_canary.py::test_probe_cli_version_fallback_extracts_full_version",
+        "tests/test_runtime_canary.py::test_probe_cli_version_caches_repeated_probes"
+      ]
+    },
+    {
+      "id": "history-topic-03",
+      "issue": "Slice、Cycle、Loop 与上下文隔离",
+      "related_issues": [20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31],
+      "verification": [
+        "tests/test_loop_replay_189.py::test_parallel_reviews_join_before_verify_and_final_report",
+        "tests/test_loop_replay_189.py::test_unusable_cycle_is_rejected_before_plan_or_review_is_saved"
+      ]
+    },
+    {
+      "id": "history-topic-04",
+      "issue": "委派、交付落地与可回滚升级",
+      "related_issues": [32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50],
+      "verification": [
+        "tests/api/test_delegation_request.py::test_pm_request_visible_wakes_parent_and_creates_no_task",
+        "tests/api/test_delegation_request.py::test_parent_consumes_request_and_lineage_is_exposed",
+        "tests/api/test_delegation_request.py::test_missing_artifact_step_is_rejected",
+        "tests/api/test_delegation_request.py::test_artifact_and_blocking_must_differ",
+        "tests/api/test_delegation_request.py::test_artifact_must_be_upstream_of_blocking",
+        "tests/api/test_delegation_request.py::test_blocking_requires_artifact",
+        "tests/api/test_delegation_request.py::test_lineage_requires_parent_step",
+        "tests/api/test_delegation_request.py::test_pending_request_cancelled_when_workflow_closes",
+        "tests/api/test_delegation_request.py::test_direct_creation_persists_lineage"
+      ]
+    },
+    {
+      "id": "history-topic-05",
+      "issue": "简报覆盖到每层出入口",
+      "related_issues": [51, 52, 53, 54, 55, 56],
+      "verification": [
+        "tests/test_brief_workflow_criteria.py::test_static_step_entry_rendered_into_instructions",
+        "tests/test_brief_workflow_criteria.py::test_invalid_entry_shape_rejected",
+        "tests/test_brief_workflow_criteria.py::test_step_level_loop_body_entry_inherited",
+        "tests/test_brief_workflow_criteria.py::test_loop_phase_and_slice_criteria_merge_into_generated_slices",
+        "tests/test_brief_workflow_criteria.py::test_static_slices_cover_brief_with_execute_steps",
+        "tests/test_brief_workflow_criteria.py::test_static_slices_brief_refs_cover_brief",
+        "tests/test_brief_workflow_criteria.py::test_static_slice_entry_string_normalized",
+        "tests/test_brief_workflow_criteria.py::test_draft_coverage_by_static_steps",
+        "tests/test_brief_workflow_criteria.py::test_draft_coverage_by_loop_phase",
+        "tests/test_brief_workflow_criteria.py::test_draft_uncovered_acceptance_rejected",
+        "tests/test_brief_workflow_criteria.py::test_draft_deferred_requires_reason",
+        "tests/test_brief_workflow_criteria.py::test_draft_deferred_with_reason_allowed",
+        "tests/test_brief_workflow_criteria.py::test_draft_without_confirmed_brief_is_noop",
+        "tests/test_brief_workflow_criteria.py::test_update_draft_runs_brief_coverage",
+        "tests/test_brief_workflow_criteria.py::test_approve_runs_brief_coverage_before_side_effects",
+        "tests/test_brief_workflow_criteria.py::test_template_import_preserves_entry",
+        "tests/test_brief_workflow_criteria.py::test_human_can_acknowledge_uncovered_brief",
+        "tests/test_brief_workflow_criteria.py::test_agent_cannot_acknowledge_brief_coverage",
+        "tests/test_brief_workflow_criteria.py::test_plan_gate_counts_workflow_level_exit_criteria",
+        "tests/test_brief_workflow_criteria.py::test_plan_gate_honors_workflow_root_deferred",
+        "tests/test_brief_workflow_criteria.py::test_plan_gate_honors_human_acknowledgement",
+        "tests/test_brief_workflow_criteria.py::test_protocols_require_entry_exit_and_coverage",
+        "tests/test_brief_workflow_criteria.py::test_brief_block_numbers_acceptance_for_mapping"
+      ]
+    },
+    {
+      "id": "history-topic-06",
+      "issue": "Cindy 规划、定义与状态分离、工程清障",
+      "related_issues": [57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104],
+      "verification": [
+        "tests/test_wake_context.py::test_record_hits_batches_single_update_and_defers_commit",
+        "tests/test_wake_context.py::test_record_lesson_hits_batches_single_update_and_defers_commit",
+        "tests/test_wake_context.py::test_channel_key_normalizes_default_mode_but_not_explicit_modes",
+        "tests/test_wake_context.py::test_wake_memo_reuses_identical_search",
+        "tests/test_wake_context.py::test_projection_and_packet_share_one_computation_per_wake",
+        "tests/test_wake_context.py::test_wake_memo_preserves_projection_and_packet_content",
+        "tests/test_wake_context.py::test_wake_memo_flush_records_union_of_hits_once"
+      ]
+    },
+    {
+      "id": "history-topic-07",
+      "issue": "交付件、问题板与修订冲突",
+      "related_issues": [106, 107, 108, 109, 110, 111, 112, 117, 118, 119, 120, 121],
+      "verification": [
+        "tests/api/test_issue_board_enable.py::test_late_enable_endpoint_is_gone",
+        "tests/api/test_issue_board_enable.py::test_patch_cannot_enable_issue_board_after_creation",
+        "tests/api/test_issue_board_enable.py::test_existing_enabled_board_rows_still_readable_and_writable"
+      ]
+    },
+    {
+      "id": "history-topic-08",
+      "issue": "Windows、WSL 和取消清理",
+      "related_issues": [127, 128, 129, 130, 131],
+      "verification": [
+        "tests/test_sandbox_wsl.py::test_direct_script_hides_mnt_and_runs_as_nobody",
+        "tests/test_sandbox_wsl.py::test_direct_script_never_unshares_network_or_copies_source",
+        "tests/test_sandbox_wsl.py::test_wsl_cmd_uses_exec_after_distro_and_user",
+        "tests/test_sandbox_wsl.py::test_safe_extract_tar_accepts_regular_files",
+        "tests/test_sandbox_wsl.py::test_safe_extract_tar_accepts_root_dir_entry",
+        "tests/test_sandbox_wsl.py::test_safe_extract_tar_accepts_real_dot_archive",
+        "tests/test_sandbox_wsl.py::test_safe_extract_tar_rejects_root_file",
+        "tests/test_sandbox_wsl.py::test_safe_extract_tar_rejects_unsafe_members",
+        "tests/test_sandbox_wsl.py::test_safe_extract_tar_rejects_oversize",
+        "tests/test_sandbox_wsl.py::test_path_to_wsl",
+        "tests/test_sandbox_wsl.py::test_distro_uses_wsl_default_marker",
+        "tests/test_sandbox_wsl.py::test_available_non_windows",
+        "tests/test_sandbox_wsl.py::test_available_probes_direct_tools",
+        "tests/test_sandbox_wsl.py::test_provision_is_compatible_noop",
+        "tests/test_sandbox_wsl.py::test_provision_non_windows",
+        "tests/test_sandbox_wsl.py::test_select_runner_windows_uses_wsl_direct_without_docker",
+        "tests/test_sandbox_wsl.py::test_select_runner_darwin_uses_docker",
+        "tests/test_sandbox_wsl.py::test_kill_terminates_verified_process_group_and_cleans_root",
+        "tests/test_sandbox_wsl.py::test_kill_keeps_root_when_cmdline_does_not_match",
+        "tests/test_sandbox_wsl.py::test_reconcile_orphans_only_cleans_anvil_poc_dirs",
+        "tests/test_sandbox_wsl.py::test_reconcile_orphans_respects_active_jobs"
+      ]
+    },
+    {
+      "id": "history-topic-09",
+      "issue": "v1.70 正确性、基准与性能",
+      "related_issues": [134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176],
+      "verification": [
+        "tests/test_scheduler_transactions.py::test_each_phase_commits_before_next_phase_runs",
+        "tests/test_scheduler_transactions.py::test_failed_phase_rolls_back_partial_write_and_later_phase_still_commits",
+        "tests/test_scheduler_transactions.py::test_backup_runs_on_dedicated_thread",
+        "tests/test_scheduler_transactions.py::test_tick_is_not_blocked_by_daily_backup",
+        "tests/test_scheduler_transactions.py::test_failed_slow_phase_preserves_dirty_and_retries_next_tick",
+        "tests/test_scheduler_transactions.py::test_commit_failure_rolls_back_and_retries_dirty_phase_next_tick"
+      ]
+    },
+    {
+      "id": "history-topic-10",
+      "issue": "v1.71–1.72 契约、并发和模块治理",
+      "related_issues": [178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196],
+      "verification": [
+        "tests/test_state_writer_map.py::test_every_required_state_table_declares_a_writer",
+        "tests/test_state_writer_map.py::test_writer_entries_are_complete_and_targets_importable",
+        "tests/test_state_writer_map.py::test_direct_write_exceptions_reference_existing_modules",
+        "tests/test_state_writer_map.py::test_runs_has_no_direct_write_exceptions",
+        "tests/test_state_writer_map.py::test_run_status_and_metadata_writes_go_through_runs_service",
+        "tests/test_state_writer_map.py::test_run_update_guard_scanner_is_not_vacuous",
+        "tests/test_state_writer_map.py::test_workflow_tables_have_no_direct_write_exceptions",
+        "tests/test_state_writer_map.py::test_workflow_state_writes_go_through_workflow_state_service",
+        "tests/test_state_writer_map.py::test_workflow_update_guard_scanner_is_not_vacuous",
+        "tests/test_state_writer_map.py::test_api_adapters_never_write_lifecycle_status_directly",
+        "tests/test_state_writer_map.py::test_scheduler_does_not_write_task_workflow_or_run_status_directly",
+        "tests/test_state_writer_map.py::test_checked_in_json_manifest_matches_python_source",
+        "tests/test_state_writer_map.py::test_every_state_column_has_exactly_one_runtime_writer_module",
+        "tests/test_state_writer_map.py::test_state_column_guard_scanner_is_not_vacuous",
+        "tests/test_state_writer_map.py::test_task_rows_are_only_written_by_the_canonical_task_writer",
+        "tests/test_state_writer_map.py::test_task_write_guard_scanner_is_not_vacuous",
+        "tests/test_state_writer_map.py::test_v187_performance_state_families_and_retention_exceptions_are_registered",
+        "tests/test_state_writer_map.py::test_status_table_guard_scanner_catches_second_writer_for_new_family",
+        "tests/test_state_writer_map.py::test_v188_rework_observability_columns_and_loop_items_are_registered",
+        "tests/test_state_writer_map.py::test_rework_observability_and_loop_items_guard_catches_second_writer",
+        "tests/test_state_writer_map.py::test_question_record_deletes_only_go_through_brief_session",
+        "tests/test_state_writer_map.py::test_question_record_delete_guard_scanner_is_not_vacuous"
+      ]
+    },
+    {
+      "id": "history-topic-11",
+      "issue": "跨平台发布与自检",
+      "related_issues": [200, 201, 202, 203],
+      "verification": [
+        "tests/api/test_runtime_compat.py::test_runtime_compatibility_api_returns_matrix_and_gate"
+      ]
+    },
+    {
+      "id": "history-topic-12",
+      "issue": "v1.8x 逻辑定义、执行事实、证据发布与迁移",
+      "related_issues": [205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242],
+      "verification": [
+        "tests/test_v18x_r_invariants.py::test_r1_current_cycle_is_run_cycle_not_step_id",
+        "tests/test_v18x_r_invariants.py::test_r1_flat_slice_has_no_cycle_coordinate",
+        "tests/test_v18x_r_invariants.py::test_r1_role_sessions_mirror_stores_cycle_not_step",
+        "tests/test_v18x_r_invariants.py::test_r2_approved_slice_derives_done_with_per_slice_context",
+        "tests/test_v18x_r_invariants.py::test_r2_legacy_cycle_context_still_derives_done",
+        "tests/test_v18x_r_invariants.py::test_r2_running_slice_with_live_runtime_derives_working",
+        "tests/test_v18x_r_invariants.py::test_r3_subagent_records_true_cycle_and_slice",
+        "tests/test_v18x_r_invariants.py::test_r3_flat_subagent_has_no_cycle",
+        "tests/test_v18x_r_invariants.py::test_r4_suspended_run_is_found_from_per_slice_context_key",
+        "tests/test_v18x_r_invariants.py::test_r5_reply_records_separate_addresses_and_no_work_attempt",
+        "tests/test_v18x_r_invariants.py::test_r6_zero_sibling_raw_leaks_across_surfaces",
+        "tests/test_v18x_r_invariants.py::test_r7_same_cycle_key_in_two_loops_gets_distinct_paths",
+        "tests/test_v18x_r_invariants.py::test_r8_stale_attempt_is_rejected_without_half_writes",
+        "tests/test_v18x_r_invariants.py::test_r8_stale_lease_submission_has_no_half_write",
+        "tests/test_v18x_r_invariants.py::test_r8_retry_reuses_same_slice_and_handoff_policy",
+        "tests/test_v18x_r_invariants.py::test_r9_ttl_active_slot_and_no_hard_cap",
+        "tests/test_v18x_r_invariants.py::test_r10_v5_tables_expose_explicit_coordinates_not_slice_key"
+      ]
+    },
+    {
+      "id": "history-topic-13",
+      "issue": "Human、Role、Roster、Meeple 及执行坐标",
+      "related_issues": [244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255, 256, 257, 258],
+      "verification": [
+        "tests/api/test_v18x_weight_roster_reviewer_api.py::test_weight_authorities_expose_requested_and_effective",
+        "tests/api/test_v18x_weight_roster_reviewer_api.py::test_weight_override_requires_human",
+        "tests/api/test_v18x_weight_roster_reviewer_api.py::test_workflow_step_exposes_single_verifier_role",
+        "tests/api/test_v18x_weight_roster_reviewer_api.py::test_gate_review_rejects_agent_role",
+        "tests/api/test_v18x_weight_roster_reviewer_api.py::test_human_approval_event_is_actor_type_human",
+        "tests/api/test_v18x_weight_roster_reviewer_api.py::test_role_suggestion_rejects_reserved_human_slug",
+        "tests/api/test_v18x_weight_roster_reviewer_api.py::test_human_cannot_be_created_as_role",
+        "tests/api/test_v18x_weight_roster_reviewer_api.py::test_board_reviewer_roles_are_a_deduplicated_set",
+        "tests/api/test_v18x_weight_roster_reviewer_api.py::test_board_reviewer_rejects_human",
+        "tests/api/test_v18x_weight_roster_reviewer_api.py::test_task_exposes_roster_and_legacy_assignees",
+        "tests/api/test_v18x_weight_roster_reviewer_api.py::test_task_create_accepts_roster_alias",
+        "tests/api/test_v18x_weight_roster_reviewer_api.py::test_weights_authorities_helper_requires_task"
+      ]
+    },
+    {
+      "id": "history-topic-14",
+      "issue": "澄清深度与交接",
+      "related_issues": [259, 260, 261, 262, 263, 264],
+      "verification": [
+        "tests/api/test_clarify_followup_e2e.py::test_blocking_draft_confirm_and_planner_history"
+      ]
+    },
+    {
+      "id": "history-topic-15",
+      "issue": "知识替代与模板迁移",
+      "related_issues": [265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275],
+      "verification": [
+        "tests/test_template_upgrade_189.py::test_append_reversible_draft",
+        "tests/test_template_upgrade_189.py::test_historical_publication_is_still_selectable_after_v2_publish",
+        "tests/test_template_upgrade_189.py::test_live_template_pins_survive_republication_until_consumers_finish",
+        "tests/test_template_upgrade_189.py::test_pending_workflow_retains_old_template_until_approval",
+        "tests/test_template_upgrade_189.py::test_pending_workflow_prefers_direct_template_and_excludes_other_kinds",
+        "tests/test_template_upgrade_189.py::test_seed_uses_schema_of_resolved_publication_and_counts_broken_refs",
+        "tests/test_template_upgrade_189.py::test_archive_still_has_a_resolvable_publication_but_cannot_be_staged",
+        "tests/test_template_upgrade_189.py::test_malformed_definition_requires_review_even_with_a_matching_hash",
+        "tests/test_template_upgrade_189.py::test_damaged_publication_not_hidden_by_valid_draft",
+        "tests/test_template_upgrade_189.py::test_published_rule_inventory_survives_draft_without_disclosing_content",
+        "tests/test_template_upgrade_189.py::test_nested_loop_conditions_and_contracts_in_draft_are_counted_without_content",
+        "tests/test_template_upgrade_189.py::test_ambiguous_or_damaged_sources_never_modified",
+        "tests/test_template_upgrade_189.py::test_require_caller_owned_transaction",
+        "tests/test_template_upgrade_189.py::test_interactive_conversion_preserves_old_draft_and_layout",
+        "tests/test_template_upgrade_189.py::test_interactive_conversion_rejects_unrepresentable_loop",
+        "tests/test_template_upgrade_189.py::test_structural_preview_exposes_policy_loss_and_never_guesses_roles",
+        "tests/test_template_upgrade_189.py::test_preview_compares_legacy_phases_and_nested_reviewers_without_granting_roles"
+      ]
+    },
+    {
+      "id": "history-topic-16",
+      "issue": "简报版本与验收落点",
+      "related_issues": [276, 277, 278, 279, 280, 281, 282],
+      "verification": [
+        "tests/test_brief_version_pin.py::test_brief_version_is_an_additive_nullable_migration",
+        "tests/test_brief_version_pin.py::test_create_run_accepts_keyword_brief_version_and_defaults_null",
+        "tests/test_brief_version_pin.py::test_start_planner_run_pins_confirmed_version",
+        "tests/test_brief_version_pin.py::test_start_planner_run_writes_null_for_skip_and_legacy_version_zero",
+        "tests/test_brief_version_pin.py::test_guard_skips_non_planning_and_unpinned_runs",
+        "tests/test_brief_version_pin.py::test_guard_reports_live_version_and_status_without_reading_brief",
+        "tests/test_brief_version_pin.py::test_cold_wake_raises_before_rendering_brief",
+        "tests/test_brief_version_pin.py::test_cold_wake_failure_marks_exhausted_and_notifies_once",
+        "tests/test_brief_version_pin.py::test_failed_run_recovery_stops_expired_pinned_planner_run",
+        "tests/test_brief_version_pin.py::test_restart_recovery_does_not_resume_expired_pinned_planner_run",
+        "tests/test_brief_version_pin.py::test_manual_reset_rejects_expired_pinned_planner_run",
+        "tests/test_brief_version_pin.py::test_manual_reset_allows_matching_or_legacy_pin",
+        "tests/test_brief_version_pin.py::test_session_loss_recovery_stops_expired_pinned_planner_run",
+        "tests/test_brief_version_pin.py::test_legacy_null_pin_keeps_live_behavior",
+        "tests/test_brief_version_pin.py::test_stale_clarification_terminates_pinned_run_on_cold_wake"
+      ]
+    },
+    {
+      "id": "history-topic-17",
+      "issue": "人工门禁与终态清理",
+      "related_issues": [285, 286, 287, 288, 289, 290, 291, 292, 293, 294],
+      "verification": [
+        "tests/test_task_execution_gates.py::test_active_clarification_blocks_claim_without_state_change",
+        "tests/test_task_execution_gates.py::test_active_clarification_blocks_submit_without_state_change",
+        "tests/test_task_execution_gates.py::test_active_clarification_blocks_single_task_claim_and_submit",
+        "tests/test_task_execution_gates.py::test_active_clarification_blocks_planner_unconditionally",
+        "tests/test_task_execution_gates.py::test_stale_clarification_blocks_planner_even_when_task_not_todo",
+        "tests/test_task_execution_gates.py::test_plan_first_todo_without_brief_confirmation_blocks_claim",
+        "tests/test_task_execution_gates.py::test_plan_first_todo_allowed_after_brief_confirmed_or_skipped",
+        "tests/test_task_execution_gates.py::test_legacy_late_enabled_board_todo_claim_is_exempt",
+        "tests/test_task_execution_gates.py::test_normally_planned_board_todo_is_still_blocked",
+        "tests/test_task_execution_gates.py::test_plan_first_gate_does_not_retroactively_block_in_progress_legacy",
+        "tests/test_task_execution_gates.py::test_ordinary_direct_task_without_clarification_still_claims",
+        "tests/test_task_execution_gates.py::test_ordinary_single_task_without_clarification_still_claims",
+        "tests/test_task_execution_gates.py::test_claim_and_submit_work_after_clarification_resolved",
+        "tests/test_task_execution_gates.py::test_submit_works_after_active_clarification_resolved",
+        "tests/test_task_execution_gates.py::test_claim_blocked_while_planner_run_active",
+        "tests/test_task_execution_gates.py::test_claim_blocked_while_planning_draft_pending",
+        "tests/test_task_execution_gates.py::test_claim_blocked_while_workflow_running",
+        "tests/test_task_execution_gates.py::test_team_force_finalize_submit_blocked_during_active_clarification",
+        "tests/test_task_execution_gates.py::test_human_force_terminate_workflow_blocked_during_active_clarification",
+        "tests/test_task_execution_gates.py::test_start_planner_run_allowed_after_brief_resolved"
+      ]
+    },
+    {
+      "id": "history-topic-18",
+      "issue": "配额、委派与沙箱",
+      "related_issues": [300, 301, 302, 303, 304, 305, 306, 307, 308, 309, 310],
+      "verification": [
+        "tests/test_quota_resume_recovery.py::test_resume_and_retry_clears_task_role_circuit_and_requeues",
+        "tests/test_quota_resume_recovery.py::test_resume_and_retry_can_reset_pending_backoff_step",
+        "tests/test_quota_resume_recovery.py::test_provider_failure_creates_step_card_with_ids_and_class",
+        "tests/test_quota_resume_recovery.py::test_direct_human_retry_also_clears_task_role_circuit",
+        "tests/test_quota_resume_recovery.py::test_step_stalled_card_reason_includes_failure_class",
+        "tests/test_quota_resume_recovery.py::test_existing_quota_incident_card_learns_workflow_step_metadata"
+      ]
+    },
+    {
+      "id": "history-topic-19",
+      "issue": "等待目录与待办生命周期",
+      "related_issues": [311, 312, 313, 314, 315, 316, 317, 318],
+      "verification": [
+        "tests/test_human_todo_source_parity.py::test_derive_all_matches_the_frozen_parity_snapshot",
+        "tests/test_human_todo_source_parity.py::test_derive_all_yields_sources_in_catalogue_order",
+        "tests/test_human_todo_source_parity.py::test_sync_and_inbox_match_the_frozen_parity_snapshot",
+        "tests/test_human_todo_source_parity.py::test_project_selects_the_registered_source_by_column",
+        "tests/test_human_todo_source_parity.py::test_project_falls_back_for_unknown_sources_without_crashing",
+        "tests/test_human_todo_source_parity.py::test_quality_review_inbox_follows_owner_action_reopen_and_removal"
+      ]
+    },
+    {
+      "id": "history-topic-20",
+      "issue": "经验合并、追溯和回滚",
+      "related_issues": [320, 321, 322, 323, 324, 325, 326, 327],
+      "verification": [
+        "tests/test_lesson_consolidation_apply.py::test_update_merges_into_the_canonical_and_retires_the_submission",
+        "tests/test_lesson_consolidation_apply.py::test_merged_submission_cannot_be_approved_back_to_life",
+        "tests/test_lesson_consolidation_apply.py::test_update_approves_a_pending_canonical_once_it_is_complete",
+        "tests/test_lesson_consolidation_apply.py::test_supersede_links_every_old_card_to_the_canonical_in_one_go",
+        "tests/test_lesson_consolidation_apply.py::test_supersede_releases_the_old_dedup_key_for_resubmission",
+        "tests/test_lesson_consolidation_apply.py::test_supersede_never_touches_a_cross_repo_card",
+        "tests/test_lesson_consolidation_apply.py::test_undo_supersede_restores_old_cards_and_retires_the_canonical",
+        "tests/test_lesson_consolidation_apply.py::test_undo_supersede_is_idempotent_for_already_rolled_back_merges",
+        "tests/test_lesson_consolidation_apply.py::test_undo_supersede_rejects_a_supersede_outside_the_revert_window",
+        "tests/test_lesson_consolidation_apply.py::test_needs_review_writes_one_todo_per_cluster_and_reopens_it",
+        "tests/test_lesson_consolidation_apply.py::test_shadow_apply_never_writes_lessons",
+        "tests/test_lesson_consolidation_apply.py::test_enforce_intake_folds_a_near_duplicate_into_the_canonical",
+        "tests/test_lesson_consolidation_apply.py::test_enforce_intake_reopened_needs_review_stays_pending"
+      ]
+    },
+    {
+      "id": "history-topic-21",
+      "issue": "RSI 和不可变快照",
+      "related_issues": [330, 331, 332, 333, 334, 335, 336, 337, 338, 339, 340, 341, 342, 343, 344, 345],
+      "verification": [
+        "tests/test_workflow_snapshot_map.py::test_workflow_creation_persists_role_snapshot_map",
+        "tests/test_workflow_snapshot_map.py::test_publish_between_handoffs_keeps_in_flight_workflow_on_old_snapshot",
+        "tests/test_workflow_snapshot_map.py::test_retry_and_child_task_inherit_persisted_map_after_restart",
+        "tests/test_workflow_snapshot_map.py::test_role_outside_workflow_map_fails_before_model_invocation",
+        "tests/test_workflow_snapshot_map.py::test_routable_role_set_is_fixed_at_creation",
+        "tests/test_workflow_snapshot_map.py::test_task_scoped_run_inherits_the_tasks_workflow_map_without_workflow_id",
+        "tests/test_workflow_snapshot_map.py::test_task_scoped_planner_run_outside_workflow_uses_publish_pointer",
+        "tests/test_workflow_snapshot_map.py::test_workflow_creation_keeps_unpinned_when_cutover_flag_is_off",
+        "tests/test_workflow_snapshot_map.py::test_unpublished_role_is_sealed_and_pinned_for_new_workflow"
+      ]
+    },
+    {
+      "id": "history-topic-22",
+      "issue": "澄清记录与指标",
+      "related_issues": [347, 348, 349, 350, 351, 352, 353, 354],
+      "verification": [
+        "tests/test_clarify_invariants_e2e.py::test_all_accepted_enables_confirm_without_unaccepted_reason",
+        "tests/test_clarify_invariants_e2e.py::test_confirmed_acceptance_survives_refresh_stale_reentry_and_in_progress",
+        "tests/test_clarify_invariants_e2e.py::test_model_written_accepted_prefix_is_not_human_acceptance",
+        "tests/test_clarify_invariants_e2e.py::test_non_human_cannot_accept_confirm_or_skip",
+        "tests/test_clarify_invariants_e2e.py::test_invalid_question_lifecycle_transitions_are_rejected",
+        "tests/test_clarify_invariants_e2e.py::test_new_questions_without_dimension_are_rejected_at_write_seam",
+        "tests/test_clarify_invariants_e2e.py::test_legacy_unmeasurable_coverage_has_no_dimension_conclusions",
+        "tests/test_clarify_invariants_e2e.py::test_cindy_message_text_cannot_change_status_gate_or_action_hint"
+      ]
+    },
+    {
+      "id": "history-topic-23",
+      "issue": "上下文成本与唤醒预算",
+      "related_issues": [358, 359, 360, 361, 362, 363, 364, 365, 366, 367, 368, 369, 370, 371, 372, 373, 374, 375, 376, 377, 378],
+      "verification": [
+        "tests/test_context_budget_runtime.py::test_runtime_window_matches_engine_budget_with_override",
+        "tests/test_context_budget_runtime.py::test_runtime_window_defaults_without_override",
+        "tests/test_context_budget_runtime.py::test_runtime_window_respects_the_auto_compact_floor",
+        "tests/test_context_budget_runtime.py::test_catalog_projection_uses_the_run_override",
+        "tests/test_context_budget_runtime.py::test_catalog_projection_without_override_projects_nothing",
+        "tests/test_context_budget_runtime.py::test_engine_status_and_runtime_agree_for_one_run",
+        "tests/test_context_budget_runtime.py::test_runtime_window_reads_the_process_budget_config",
+        "tests/test_context_budget_runtime.py::test_runtime_window_keeps_workflow_step_fallback_without_run_id"
+      ]
+    },
+    {
+      "id": "history-topic-24",
+      "issue": "上下文溢出分级修复",
+      "related_issues": [380, 381, 382, 383, 384, 385, 386, 387, 388, 389, 390, 391],
+      "verification": [
+        "tests/test_context_fit_policy.py::test_classifies_cic_oversize",
+        "tests/test_context_fit_policy.py::test_classifies_tool_output_oversize",
+        "tests/test_context_fit_policy.py::test_classifies_repeated_reread",
+        "tests/test_context_fit_policy.py::test_classifies_intrinsic_scope",
+        "tests/test_context_fit_policy.py::test_classifies_payload_oversize",
+        "tests/test_context_fit_policy.py::test_classifies_model_window_mismatch",
+        "tests/test_context_fit_policy.py::test_classifies_tool_catalog_oversize",
+        "tests/test_context_fit_policy.py::test_unknown_when_evidence_is_insufficient",
+        "tests/test_context_fit_policy.py::test_highest_confidence_wins_and_config_breaks_ties",
+        "tests/test_context_fit_policy.py::test_mechanical_cause_shapes_first",
+        "tests/test_context_fit_policy.py::test_repeated_reread_starts_with_strategy_change",
+        "tests/test_context_fit_policy.py::test_intrinsic_scope_goes_r1_then_r2_then_planning_feedback",
+        "tests/test_context_fit_policy.py::test_joint_context_skips_r1_for_intrinsic_scope",
+        "tests/test_context_fit_policy.py::test_joint_context_without_r2_sends_planning_feedback",
+        "tests/test_context_fit_policy.py::test_r2_is_never_selected_for_a_non_intrinsic_cause",
+        "tests/test_context_fit_policy.py::test_low_confidence_only_returns_cheap_levels",
+        "tests/test_context_fit_policy.py::test_planning_exhaustion_is_not_a_human_todo",
+        "tests/test_context_fit_policy.py::test_human_todo_is_reserved_for_acceptance_or_ops",
+        "tests/test_context_fit_policy.py::test_non_planning_exhaustion_escalates_to_ops",
+        "tests/test_context_fit_policy.py::test_shadow_mode_is_reported_without_changing_the_recommendation",
+        "tests/test_context_fit_policy.py::test_subagent_enable_when_step_was_not_hinted",
+        "tests/test_context_fit_policy.py::test_subagent_delta_only_when_protocol_is_already_projected",
+        "tests/test_context_fit_policy.py::test_subagent_can_enable_when_hinted_but_protocol_absent",
+        "tests/test_context_fit_policy.py::test_subagent_skips_when_runtime_does_not_support_it",
+        "tests/test_context_fit_policy.py::test_subagent_delta_when_parent_rereads_after_subagents",
+        "tests/test_context_fit_policy.py::test_subagent_exhausted_when_joint_context_remains",
+        "tests/test_context_fit_policy.py::test_flags_default_to_shadow_and_r2_off",
+        "tests/test_context_fit_policy.py::test_flags_parse_overrides_and_invalid_mode",
+        "tests/test_context_fit_policy.py::test_caps_are_inclusive_limits",
+        "tests/test_context_fit_policy.py::test_backoff_is_exponential_capped_and_jittered"
+      ]
+    },
+    {
+      "id": "history-topic-25",
+      "issue": "统一有效窗口和分段阈值",
+      "related_issues": [393, 394, 395, 396, 397, 398, 399, 400, 401, 402, 403],
+      "verification": [
+        "tests/test_context_window_policy.py::test_gateway_1m_alias_resolves_to_200k_not_1m",
+        "tests/test_context_window_policy.py::test_effective_window_is_min_of_model_window_and_task_budget",
+        "tests/test_context_window_policy.py::test_strategy_window_uses_smallest_candidate_and_floor",
+        "tests/test_context_window_policy.py::test_cic_hint_and_hard_thresholds",
+        "tests/test_context_window_policy.py::test_gateway_alias_budget_yields_160k_cic_and_148k_hard",
+        "tests/test_context_window_policy.py::test_auto_compact_window_has_150k_floor",
+        "tests/test_context_window_policy.py::test_failure_classification_separates_restart_technical_and_human",
+        "tests/test_context_window_policy.py::test_aux_slots_are_taskless_and_fresh_per_run",
+        "tests/test_context_window_policy.py::test_reply_slot_is_task_level_and_ignores_cycles",
+        "tests/test_context_window_policy.py::test_slot_constants_match_daemon_context_key_format",
+        "tests/test_context_window_policy.py::test_warm_and_cold_delivery_decision"
+      ]
+    },
+    {
+      "id": "history-topic-26",
+      "issue": "决策包、问题板与单一工作流事实",
+      "related_issues": [404, 405, 406, 407, 408, 409, 410, 411, 412],
+      "verification": [
+        "tests/test_decision_packet.py::test_current_step_entries_tag_origin_and_freshness",
+        "tests/test_decision_packet.py::test_current_step_entries_read_evidence_json_as_well_as_evidence",
+        "tests/test_decision_packet.py::test_upstream_entries_tag_origin_and_prefix_ids",
+        "tests/test_decision_packet.py::test_upstream_stale_evidence_does_not_age_packet",
+        "tests/test_decision_packet.py::test_current_step_stale_evidence_flags_packet",
+        "tests/test_decision_packet.py::test_freshness_ignores_summary_kind_ttl_like_v1871",
+        "tests/test_decision_packet.py::test_historical_packet_prefix_fallback_with_upstream_list",
+        "tests/test_decision_packet.py::test_historical_packet_prefix_fallback_with_raw_upstream_json",
+        "tests/test_decision_packet.py::test_historical_packet_accepts_raw_evidence_json_row",
+        "tests/test_decision_packet.py::test_explicit_origin_overrides_historical_prefix",
+        "tests/test_decision_packet.py::test_evidence_missing_resolves_via_upstream_evidence",
+        "tests/test_decision_packet.py::test_evidence_missing_true_when_unresolved_or_summary_only",
+        "tests/test_decision_packet.py::test_evidence_missing_resolves_upstream_with_connection",
+        "tests/test_decision_packet.py::test_refresh_entry_defaults_captured_at_and_marks_step",
+        "tests/test_decision_packet.py::test_refresh_entry_refreshes_captured_at_and_recomputes_freshness",
+        "tests/test_decision_packet.py::test_refresh_entry_respects_explicit_fresh_false_marker",
+        "tests/test_decision_packet.py::test_merge_entries_replaces_upstream_copy_and_dedups",
+        "tests/test_decision_packet.py::test_attach_evidence_persists_merged_entries_and_digest",
+        "tests/test_decision_packet.py::test_attach_evidence_is_noop_for_missing_packet_or_empty_entries",
+        "tests/test_decision_packet.py::test_captured_is_fresh_applies_one_ttl_rule",
+        "tests/test_decision_packet.py::test_normalize_packet_parses_evidence_and_acceptance_from_raw_row",
+        "tests/test_decision_packet.py::test_packet_trigger_facts_cover_evidence_and_acceptance_for_parsed_and_raw",
+        "tests/test_decision_packet.py::test_packet_trigger_facts_resolves_missing_evidence_via_upstream",
+        "tests/test_decision_packet.py::test_decide_and_interrupt_policy_agree_upstream_stale_is_exempt",
+        "tests/test_decision_packet.py::test_decide_and_interrupt_policy_agree_current_step_stale_gates",
+        "tests/test_decision_packet.py::test_decide_and_interrupt_policy_agree_missing_resolves_upstream",
+        "tests/test_decision_packet.py::test_escalate_with_fresh_evidence_refreshes_decide_and_interrupt",
+        "tests/test_decision_packet.py::test_decide_with_fresh_evidence_refreshes_stale_packet",
+        "tests/test_decision_packet.py::test_packet_created_event_marks_only_current_step_stale"
+      ]
+    },
+    {
+      "id": "history-topic-27",
+      "issue": "恢复、准入、等待及定义变更",
+      "related_issues": [422, 423, 424, 425, 426, 427, 428, 429, 430, 431, 432, 433, 434, 435, 436, 437, 438, 439, 440],
+      "verification": [
+        "tests/test_step_recovery.py::test_release_cause_clears_execution_binding_and_preserves_context",
+        "tests/test_step_recovery.py::test_release_cause_releases_lease_only_after_successful_cas",
+        "tests/test_step_recovery.py::test_release_cause_cas_failure_has_no_side_effects",
+        "tests/test_step_recovery.py::test_requeue_rejects_unknown_cause",
+        "tests/test_step_recovery.py::test_requeue_does_not_commit",
+        "tests/test_step_recovery.py::test_auto_retry_writes_retry_schedule_and_releases_lease",
+        "tests/test_step_recovery.py::test_context_remediation_writes_schedule_and_clears_old_note",
+        "tests/test_step_recovery.py::test_auto_retry_clears_failure_note_when_schedule_has_none",
+        "tests/test_step_recovery.py::test_schedule_causes_require_retry_schedule",
+        "tests/test_step_recovery.py::test_schedule_cause_cas_failure_has_no_side_effects",
+        "tests/test_step_recovery.py::test_provider_autoheal_resolves_card_and_audits_details",
+        "tests/test_step_recovery.py::test_provider_autoheal_audit_omits_absent_details",
+        "tests/test_step_recovery.py::test_provider_autoheal_cas_failure_has_no_side_effects",
+        "tests/test_step_recovery.py::test_human_retry_resets_step_and_resolves_side_effects",
+        "tests/test_step_recovery.py::test_human_retry_accepts_failed_rejected_pending",
+        "tests/test_step_recovery.py::test_human_retry_cas_failure_has_no_side_effects",
+        "tests/test_step_recovery.py::test_human_retry_does_not_commit_side_effects",
+        "tests/test_step_recovery.py::test_wake_paused_step_clears_pending_backoff_only",
+        "tests/test_step_recovery.py::test_wake_paused_step_skips_non_pending_step",
+        "tests/test_step_recovery.py::test_wake_paused_step_does_not_commit",
+        "tests/test_step_recovery.py::test_clear_dispatch_circuit_persists_marker_and_audit",
+        "tests/test_step_recovery.py::test_clear_dispatch_circuit_validates_task_and_role",
+        "tests/test_step_recovery.py::test_reconcile_self_heal_uses_release_policy_for_step_binding",
+        "tests/test_step_recovery.py::test_dispatch_abort_rolls_back_to_pending_and_releases_lease",
+        "tests/test_step_recovery.py::test_fail_step_auto_retry_releases_lease_and_updates_schedule",
+        "tests/test_step_recovery.py::test_fail_step_context_remediation_uses_recovery_and_releases_lease",
+        "tests/test_step_recovery.py::test_unified_provider_recovery_releases_lease",
+        "tests/test_step_recovery.py::test_retry_step_clears_circuit_and_applies_human_retry",
+        "tests/test_step_recovery.py::test_dispatch_abort_cas_failure_does_not_release_lease",
+        "tests/test_step_recovery.py::test_rework_reset_clears_requeue_fields_supersedes_packets_and_clears_plan",
+        "tests/test_step_recovery.py::test_rework_reset_clears_plan_pointers_only_for_plan_slices",
+        "tests/test_step_recovery.py::test_rework_reset_accepts_sources_and_coalesces_feedback",
+        "tests/test_step_recovery.py::test_rework_reset_cas_failure_has_no_side_effects",
+        "tests/test_step_recovery.py::test_rework_reset_does_not_commit_side_effects",
+        "tests/test_step_recovery.py::test_rework_decision_resets_step_and_cancels_slice_decision",
+        "tests/test_step_recovery.py::test_rework_decision_cas_failure_has_no_side_effects",
+        "tests/test_step_recovery.py::test_rework_target_resets_non_running_step_and_side_effects",
+        "tests/test_step_recovery.py::test_rework_target_cas_failure_on_running_has_no_side_effects",
+        "tests/test_step_recovery.py::test_revision_restart_accepts_any_status_and_supersedes_packets",
+        "tests/test_step_recovery.py::test_revision_restart_resets_rework_count_only_for_decision_steps",
+        "tests/test_step_recovery.py::test_revision_restart_missing_step_returns_false_without_side_effects",
+        "tests/test_step_recovery.py::test_rework_exhausted_retry_target_uses_rework_target_side_effects"
+      ]
+    },
+    {
+      "id": "history-topic-28",
+      "issue": "历史规模下的刷新、投递和内存",
+      "related_issues": [442, 443, 444, 445, 446, 447, 448, 449, 450, 451, 452, 453, 454, 455, 456],
+      "verification": [
+        "tests/test_historical_fixture.py::test_fixture_counts_many_tasks_timelines_runs_and_queued_runs",
+        "tests/test_historical_fixture.py::test_fixture_clock_and_content_are_fixed",
+        "tests/test_historical_fixture.py::test_fixture_is_deterministic_across_builds",
+        "tests/test_historical_fixture.py::test_budgets_have_rationale_and_are_positive",
+        "tests/test_historical_fixture.py::test_gate_passes_under_budget_and_fails_on_order_of_magnitude_regression",
+        "tests/test_historical_fixture.py::test_metrics_completeness_requires_all_sections_and_recorded_tick",
+        "tests/test_historical_fixture.py::test_gate_values_cover_read_sql_and_metrics_completeness",
+        "tests/test_historical_fixture.py::test_verify_fixture_reports_a_deterministic_digest",
+        "tests/test_historical_fixture.py::test_recorded_baseline_matches_the_fixed_fixture",
+        "tests/test_historical_fixture.py::test_historical_performance_gate_passes_on_fixed_fixture"
+      ]
+    },
+    {
+      "id": "history-topic-29",
+      "issue": "简报问题生命周期与确认",
+      "related_issues": [458, 459, 460, 461, 462, 463],
+      "verification": [
+        "tests/test_brief_session.py::test_state_projection_groups_questions_and_derives_system_gate",
+        "tests/test_brief_session.py::test_cindy_message_text_does_not_change_status_label_hint_or_gate",
+        "tests/test_brief_session.py::test_accept_open_questions_persists_human_decision_across_refresh",
+        "tests/test_brief_session.py::test_non_human_cannot_accept_confirm_or_skip",
+        "tests/test_brief_session.py::test_accept_rejects_blocking_and_resolved_questions",
+        "tests/test_brief_session.py::test_confirm_atomically_accepts_open_questions_and_persists",
+        "tests/test_brief_session.py::test_confirm_without_accept_intent_rejects_without_partial_writes",
+        "tests/test_brief_session.py::test_confirm_accepts_only_specified_ids_and_rejects_partial_subset",
+        "tests/test_brief_session.py::test_confirm_rejects_concurrent_version_change",
+        "tests/test_brief_session.py::test_resolve_blocking_requires_human_evidence_or_human_actor",
+        "tests/test_brief_session.py::test_cindy_can_resolve_blocking_only_after_human_answer",
+        "tests/test_brief_session.py::test_legacy_question_remains_gated_after_refresh_without_human_accept",
+        "tests/test_brief_session.py::test_resolve_rejects_folded_into_outside_brief_content",
+        "tests/test_brief_session.py::test_cindy_cannot_resolve_blocking_before_human_edit_or_answer",
+        "tests/test_brief_session.py::test_human_edit_evidence_allows_cindy_to_resolve_blocking",
+        "tests/test_brief_session.py::test_resolved_question_evidence_retained_in_confirmed_snapshot_and_planner",
+        "tests/test_brief_session.py::test_accept_empty_question_ids_accepts_none_and_none_accepts_all",
+        "tests/test_brief_session.py::test_accept_and_resolve_roll_back_materialization_on_validation_error",
+        "tests/test_brief_session.py::test_accept_enforces_expected_version_when_supplied",
+        "tests/test_brief_session.py::test_free_text_human_reply_is_evidence_for_cindy_resolve",
+        "tests/test_brief_session.py::test_free_text_before_question_is_not_evidence",
+        "tests/test_brief_session.py::test_materialize_legacy_brief_ordinals_follow_existing_records"
+      ]
+    },
+    {
+      "id": "history-topic-30",
+      "issue": "任务收口与执行门控",
+      "related_issues": [465],
+      "verification": [
+        "tests/test_task_execution_gates.py::test_claim_blocked_while_planner_run_active",
+        "tests/test_task_execution_gates.py::test_claim_blocked_while_planning_draft_pending",
+        "tests/test_task_execution_gates.py::test_claim_blocked_while_workflow_running",
+        "tests/test_task_execution_gates.py::test_team_force_finalize_submit_blocked_during_active_clarification",
+        "tests/test_task_execution_gates.py::test_human_force_terminate_workflow_blocked_during_active_clarification"
+      ]
+    },
+    {
+      "id": "history-topic-31",
+      "issue": "v1.88 架构目标及实施任务",
+      "related_issues": [467, 468, 469, 470, 471, 472, 473, 474, 475, 476, 477, 478, 479, 480, 481, 482, 483, 484, 485, 486, 487, 488, 489, 490, 491, 492, 493, 494],
+      "verification": [
+        "tests/test_v18x_canonical_slice_ssot.py::test_flat_creation_generates_canonical_slice_without_cycle",
+        "tests/test_v18x_canonical_slice_ssot.py::test_flat_creation_projects_in_same_transaction",
+        "tests/test_v18x_canonical_slice_ssot.py::test_lifecycle_writers_keep_slice_and_projection_in_parity",
+        "tests/test_v18x_canonical_slice_ssot.py::test_update_steps_where_bypass_updates_canonical_slice",
+        "tests/test_v18x_canonical_slice_ssot.py::test_set_slice_decision_authority_updates_flat_decision_slice",
+        "tests/test_v18x_canonical_slice_ssot.py::test_canonical_update_restores_deleted_compatibility_projection",
+        "tests/test_v18x_canonical_slice_ssot.py::test_legacy_raw_writes_mirror_both_directions",
+        "tests/test_v18x_canonical_slice_ssot.py::test_reconcile_slice_lifecycle_fills_new_columns",
+        "tests/test_v18x_canonical_slice_ssot.py::test_readiness_derived_from_canonical_slices_not_persisted",
+        "tests/test_v18x_canonical_slice_ssot.py::test_readiness_oracle_uses_slice_snapshot_only",
+        "tests/test_v18x_canonical_slice_ssot.py::test_explain_dispatch_exposes_slice_id_and_blocked_reason",
+        "tests/test_v18x_canonical_slice_ssot.py::test_list_slices_exposes_lifecycle_fields",
+        "tests/test_v18x_canonical_slice_ssot.py::test_flat_and_execution_slice_api_expose_blocked_reason",
+        "tests/test_v18x_canonical_slice_ssot.py::test_invariant_audit_flags_slice_projection_drift",
+        "tests/test_v18x_canonical_slice_ssot.py::test_invariant_audit_is_clean_after_writes",
+        "tests/test_v18x_canonical_slice_ssot.py::test_backfill_copies_full_lifecycle_projection",
+        "tests/test_v18x_canonical_slice_ssot.py::test_shadow_expand_preserves_canonical_only_loop_slices",
+        "tests/test_v18x_canonical_slice_ssot.py::test_slice_api_models_expose_canonical_readiness_fields",
+        "tests/test_v18x_canonical_slice_ssot.py::test_cli_slice_commands_render_lifecycle_and_blocked_reason",
+        "tests/test_v18x_canonical_slice_ssot.py::test_cli_step_show_prints_blocked_reason",
+        "tests/test_v18x_canonical_slice_ssot.py::test_offline_migration_projects_flat_slice_lifecycle_parity",
+        "tests/test_v18x_canonical_slice_ssot.py::test_no_second_runtime_update_writer_for_slice_or_step_state",
+        "tests/test_v18x_canonical_slice_ssot.py::test_flat_decision_readiness_derives_awaiting_human_from_slice"
+      ]
+    },
+    {
+      "id": "history-topic-32",
+      "issue": "v1.88.0 后的并行观测与证据补齐",
+      "related_issues": [495, 496, 497, 498, 499, 500, 501, 502, 503, 504, 505, 506, 507, 508, 509],
+      "verification": [
+        "tests/test_evidence_remediation.py::test_config_defaults_are_on_and_single_attempt",
+        "tests/test_evidence_remediation.py::test_disabled_switch_makes_zero_automatic_state_changes",
+        "tests/test_evidence_remediation.py::test_scan_remediates_legacy_missing_upstream_with_fresh_attempt",
+        "tests/test_evidence_remediation.py::test_scan_is_idempotent_and_restart_safe",
+        "tests/test_evidence_remediation.py::test_scheduler_scan_auto_remediates_preflight_blocked_verify",
+        "tests/test_evidence_remediation.py::test_fail_step_context_input_missing_does_not_create_human_todo",
+        "tests/test_evidence_remediation.py::test_end_to_end_legacy_two_upstream_zero_human_todo",
+        "tests/test_evidence_remediation.py::test_scan_skips_when_upstream_source_is_not_done_or_has_active_run",
+        "tests/test_evidence_remediation.py::test_scan_skips_human_gate_and_paused_workflow",
+        "tests/test_evidence_remediation.py::test_is_human_gate_distinguishes_ai_decision_and_human_joint_gate",
+        "tests/test_evidence_remediation.py::test_scan_resets_ai_decision_closure_without_blocking_on_human_gate",
+        "tests/test_evidence_remediation.py::test_failed_attempt_exhausts_budget_without_human_todo",
+        "tests/test_evidence_remediation.py::test_max_attempts_is_configurable_per_strategy_slice",
+        "tests/test_evidence_remediation.py::test_remediation_holds_fenced_lease_and_is_single_flight",
+        "tests/test_evidence_remediation.py::test_candidate_change_invalidates_downstream_acceptance_evidence",
+        "tests/test_evidence_remediation.py::test_attempt_context_delivers_structured_remediation_handoff",
+        "tests/test_evidence_remediation.py::test_failed_remediation_attempt_target_creates_no_human_todo",
+        "tests/test_evidence_remediation.py::test_l0_derives_candidate_from_real_deliverable_without_new_attempt",
+        "tests/test_evidence_remediation.py::test_recovery_dispatch_limits_actions_to_attempt_targets",
+        "tests/test_evidence_remediation.py::test_interrupted_attempt_rolls_back_runs_and_budget",
+        "tests/test_evidence_remediation.py::test_scan_rotates_past_busy_prefix_across_restarts",
+        "tests/test_evidence_remediation.py::test_remediation_rejects_non_transactional_starter_before_side_effect"
+      ]
+    },
+    {
+      "id": "history-topic-33",
+      "issue": "生产迁移与发布",
+      "related_issues": [513],
+      "verification": [
+        "tests/test_prepare_v189.py::test_rehearsal_includes_wal_keeps_source_and_refuses_reuse",
+        "tests/test_prepare_v189.py::test_rehearsal_rejects_wrong_schema",
+        "tests/test_prepare_v189.py::test_rehearsal_fails_closed_on_partial_write",
+        "tests/test_prepare_v189.py::test_cli_review_is_a_distinct_nonzero_exit",
+        "tests/test_prepare_v189.py::test_summary_excludes_private_identifiers_and_keeps_review_exit",
+        "tests/test_prepare_v189.py::test_cli_v2_draft_does_not_clear_published_v1_review",
+        "tests/test_prepare_v189.py::test_summary_blocks_unresolved_active_pin_without_leaking_ids"
+      ]
+    }
+  ]
+}

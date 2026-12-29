@@ -90,19 +90,24 @@ class ReapPhases:
             run_status = row["run_status"]
             if run_status is None:
                 reason = "run_deleted"
-            elif run_status != "running" and not (managed and run_status == "suspended"):
+            elif run_status != "running" and not (managed and run_status in ("suspended", "failed")):
                 reason = f"run_{run_status}"
             elif managed:
                 run_id = row["run_id"]
                 if run_id not in active_cache:
                     try:
-                        active_cache[run_id] = set(
-                            mgr.active_subagent_ids(run_id))
+                        # A failed parent can still have live native children.
+                        # Keep their original observations until receipt or expiry.
+                        active_cache[run_id] = set(mgr.active_subagent_ids(
+                            run_id, background_only=True) if run_status == "failed"
+                            else mgr.active_subagent_ids(run_id))
                     except Exception:  # noqa: BLE001 —— 观测失败不误伤
                         active_cache[run_id] = None
                 active = active_cache[run_id]
-                reason = (None if active is None or row["tool_use_id"] in active
-                          else "turn_ended_or_process_lost")
+                reason = None
+                if active is not None and row["tool_use_id"] not in active:
+                    reason = ("run_failed" if run_status == "failed"
+                              else "turn_ended_or_process_lost")
             else:
                 reason = None
             if reason:

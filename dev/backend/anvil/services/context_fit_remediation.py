@@ -197,35 +197,6 @@ def build_strategy_note(conn: sqlite3.Connection, run_id: str,
     return "\n".join(lines)
 
 
-def _clear_session(conn: sqlite3.Connection, wf: dict, step: dict,
-                   note: str, *, daemon=None) -> None:
-    """Drop only the failed Slice slot so the retry cannot resume it."""
-    from . import daemon as daemon_service
-    from . import daemon_common
-
-    role = step.get("role_slug")
-    task_id = wf.get("task_id")
-    slice_id = str(step.get("step_id") or "") or None
-    stage = step.get("stage")
-    mgr = daemon
-    if mgr is None:
-        try:
-            mgr = daemon_service.get_manager()
-        except Exception:  # noqa: BLE001 — persistent-slot clear still runs
-            mgr = None
-    if mgr is not None:
-        try:
-            mgr.mark_needs_fresh_context(
-                role, note, task_id=task_id, slice_id=slice_id, stage=stage)
-        except Exception:  # noqa: BLE001
-            pass
-    key = daemon_common.context_key(
-        task_id, step.get("cycle_key"), stage=stage, slice_id=slice_id)
-    daemon_common.clear_session(
-        conn, role, note, task_key_value=key, task_id=task_id,
-        slice_id=slice_id, stage=stage)
-
-
 def _emit_once(conn: sqlite3.Connection, action: str, object_id: str,
                payload: dict, now: str) -> None:
     event_type = f"audit.{action}"
@@ -434,7 +405,8 @@ def try_remediation(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
     if not retried:
         return "noop"
     try:
-        _clear_session(conn, wf, step, note, daemon=daemon)
+        from . import durable_recovery
+        durable_recovery.clear_slice_session(conn, wf, step, note, daemon=daemon)
     except Exception:  # noqa: BLE001 — DB reset still stands
         pass
     _emit_once(

@@ -200,15 +200,19 @@ def renewal_rows(conn: sqlite3.Connection, *, stalled: bool, probe: bool = False
 
 
 def expired_lease_steps(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+    return [(wid, sid) for wid, sid, _ in expired_attempts(conn)]
+
+
+def expired_attempts(conn: sqlite3.Connection) -> list[tuple[str, str, str]]:
     """Snapshot affected identities before fail_step mutates the workflow."""
     if not conn.execute("SELECT 1 FROM leases WHERE status='expired' LIMIT 1").fetchone():
         return []
     rows = conn.execute(_LEASED_STEPS + """
-        SELECT workflow_id, step_id FROM candidates
+        SELECT workflow_id, step_id, run_id FROM candidates
          WHERE workflow_id<>'' AND step_id<>'' AND EXISTS (
             SELECT 1 FROM leases l WHERE l.id=candidates.lease_id AND l.status='expired')""")
     # Sorting only matches avoids an ordered full-index walk over closed Slices.
-    return sorted((row[0], row[1]) for row in rows)
+    return sorted((row[0], row[1], row[2] or "") for row in rows)
 
 
 def watchdog_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
