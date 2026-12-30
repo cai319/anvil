@@ -134,20 +134,17 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
                                      else "created"),
                     run_id=run.get("id"), reused=bool(result.get("reused")))
             return bool(run or result.get("reused"))
+        except dispatch_service.DispatchAdmissionDenied as exc:
+            # Retain dispatch.suppressed and never bypass the gate via a reply run.
+            try:
+                conn.commit()
+            except Exception:  # noqa: BLE001
+                pass
+            _record_outcome(
+                outcome, status="blocked", reason=str(exc),
+                blocked_by=exc.admission.blocked_by, facts=exc.admission.facts)
+            return False
         except dispatch_service.DispatchError as exc:
-            if str(exc).startswith("dispatch blocked by governance"):
-                # frozen/预算/并发/配额熔断：不能退化成 reply run 绕过治理闸门。
-                # The dispatch admission gate already persisted
-                # dispatch.suppressed; commit so the audit survives when the
-                # caller treats this as no-op.
-                try:
-                    conn.commit()
-                except Exception:  # noqa: BLE001
-                    pass
-                _record_outcome(
-                    outcome, status="blocked", reason=str(exc),
-                    blocked_by="governance")
-                return False
             # 其他派遣失败（深度/权限/去重冲突）退化为本任务内的回复 run。
             mode = "new_slice"
             downgrade_reason = f"dispatch_failed: {exc}"

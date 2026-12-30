@@ -517,7 +517,11 @@
             "tests/test_human_wait.py::test_waiting_survives_run_started_at_rotation_after_unanswered_mention",
             "tests/test_human_wait.py::test_non_human_mention_by_waiting_role_does_not_clear_human_wait",
             "tests/test_recovery_phase4.py::test_non_human_mention_queues_note_and_keeps_human_wait",
-            "tests/test_recovery_phase4.py::test_wake_mention_on_reviewing_run_is_deferred_not_blocked"
+            "tests/test_recovery_phase4.py::test_wake_mention_on_reviewing_run_is_deferred_not_blocked",
+            "tests/test_recovery_phase4.py::test_outbox_retries_reviewer_handoff_after_runtime_capacity_returns",
+            "tests/test_recovery_phase4.py::test_outbox_dispatch_waits_for_system_slot_without_reply_fallback",
+            "tests/test_recovery_phase4.py::test_outbox_only_defers_positive_role_capacity",
+            "tests/test_recovery_phase4.py::test_outbox_drops_waiting_mention_if_task_finishes"
           ]
         },
         {

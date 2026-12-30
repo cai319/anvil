@@ -781,6 +781,18 @@ def _fail_delivery(conn: sqlite3.Connection, row: sqlite3.Row, error: str,
 DEFERRED_OUTCOME = "deferred"
 
 
+def _capacity_blocked(outcome: dict) -> bool:
+    """Only an occupied, positive-capacity pool can free a slot on its own."""
+    if (outcome.get("status") != "blocked"
+            or outcome.get("blocked_by") != "governance"):
+        return False
+    facts = outcome.get("facts") or {}
+    limit, current = facts.get("limit"), facts.get("current")
+    return (facts.get("pool") in ("role", "runtime", "system")
+            and isinstance(limit, int) and isinstance(current, int)
+            and 0 < limit <= current)
+
+
 def _defer_delivery(conn: sqlite3.Connection, row: sqlite3.Row,
                     reason: str, now: str) -> str:
     """Keep a temporarily undeliverable delivery pending without spending retry."""
@@ -815,14 +827,19 @@ def _attempt_delivery(conn: sqlite3.Connection, row: sqlite3.Row, *,
         except Exception as exc:  # isolate an unavailable review from the outbox batch
             return _fail_delivery(conn, row, type(exc).__name__, now)
     target = str(row["role_slug"])
-    if not _target_available(conn, target):
-        return _fail_delivery(conn, row, f"role {target!r} missing or disabled", now)
     from . import tasks as tasks_service
     from . import workflow as workflow_service
 
     task = tasks_service.get(conn, activity["task_id"])
     if task is None:
         return _fail_delivery(conn, row, "task missing", now)
+    if task.get("archived_at") or task["status"] in tasks_service.TERMINAL_TASK_STATUSES:
+        # Capacity may return after the handoff was completed another way.
+        mark(conn, row["id"], SUPPRESSED, by="scheduler",
+             note="task finished or archived", now=now)
+        return SUPPRESSED
+    if not _target_available(conn, target):
+        return _fail_delivery(conn, row, f"role {target!r} missing or disabled", now)
     message = str(payload.get("message") or "")
     sender = activity["role_slug"] or HUMAN
     wf = workflow_service.get_for_task(conn, activity["task_id"])
@@ -839,15 +856,14 @@ def _attempt_delivery(conn: sqlite3.Connection, row: sqlite3.Row, *,
         return _fail_delivery(conn, row, f"{type(exc).__name__}: {exc}", now)
     if not woke:
         reason = str(outcome.get("reason") or "").strip()
-        if str(outcome.get("status") or "") == "deferred":
-            # 目标处于临时不可投递态（如 submitted/reviewing）：保持待投递并
-            # 稍后重试，不消耗失败重试预算、不生成不可达 L3 卡。
+        if outcome.get("status") == DEFERRED_OUTCOME or _capacity_blocked(outcome):
+            # A busy target or a full pool has not attempted delivery yet.
             return _defer_delivery(conn, row, reason or "target busy", now)
         detail = (f"wake blocked: {reason}" if reason else "wake produced no run")
         return _fail_delivery(conn, row, detail, now)
     conn.execute(
         "UPDATE mention_deliveries SET state=?, attempts=?, last_error=NULL, "
-        "updated_at=? WHERE id=?",
+        "next_attempt_at=NULL, updated_at=? WHERE id=?",
         (WOKEN, int(row["attempts"] or 0) + 1, now, str(row["id"])))
     resolve_delivery_ops(
         conn, task_id=row["task_id"], role_slug=target,

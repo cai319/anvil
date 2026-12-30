@@ -445,6 +445,7 @@ def _outcome_fields(outcome: AdmissionOutcome) -> dict:
             "reason": outcome.reason,
             "blocked_by": outcome.blocked_by,
             "outcome": outcome.outcome,
+            "facts": outcome.facts,
         }
         if outcome.run_id:
             fields["run_id"] = outcome.run_id

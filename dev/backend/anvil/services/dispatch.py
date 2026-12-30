@@ -24,6 +24,14 @@ class DispatchError(Exception):
     pass
 
 
+class DispatchAdmissionDenied(DispatchError):
+    """Keep the gate decision so mention routing can distinguish a full pool."""
+
+    def __init__(self, admission):
+        super().__init__(f"dispatch blocked by governance: {admission.reason}")
+        self.admission = admission
+
+
 def _request_hash(source_task_id: str, source_cycle_key: str | None,
                   target_role: str, message: str) -> str:
     normalized = " ".join(str(message or "").split()).strip().lower()
@@ -166,8 +174,7 @@ def create_dispatch(conn: sqlite3.Connection, *, source_task_id: str,
     admission = governance.admission_gate(
         conn, source, target_role, surface="mention.dispatch")
     if not admission.allowed:
-        raise DispatchError(
-            f"dispatch blocked by governance: {admission.reason}")
+        raise DispatchAdmissionDenied(admission)
 
     # 运行时环境门禁必须在创建任何 task/dispatch/run 之前完成：金丝雀缓存写入
     # 会 commit，若放在部分写入之后失败，rollback 无法收回已提交的孤儿 task。

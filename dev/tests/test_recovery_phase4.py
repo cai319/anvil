@@ -191,6 +191,140 @@ def test_outbox_defers_reviewing_target_without_consuming_attempts_or_l3(
     assert human_todos.list_open(conn, kinds=["l3_ops"]) == []
 
 
+def test_outbox_retries_reviewer_handoff_after_runtime_capacity_returns(
+        env, monkeypatch):
+    """A busy runtime may outlast the entire delivery failure budget."""
+    from anvil.services import findings, human_todos
+
+    conn = env
+    monkeypatch.setattr(config, "MENTION_DELIVERY_MAX_ATTEMPTS", 3)
+    monkeypatch.setattr(config, "MENTION_DELIVERY_DEFER_SECONDS", 300)
+    monkeypatch.setattr(config, "STEP_LESS_RESERVE_RUNTIME", 1)
+    governance.update_limits(conn, max_parallel_runtime=4)
+    tid = tasks_service.create(
+        conn, title="handoff", assignee="pm", issue_board_enabled=True)["id"]
+    findings.add_reviewers(conn, tid, ["dev"])
+    _role(conn, "worker")
+    for i, role in enumerate(("worker", "worker", "pm")):
+        other = tasks_service.create(conn, title=f"work {i}", assignee=role)
+        run = runs_service.create_run(conn, role, other["id"])
+        assert runs_service.set_status(conn, run["id"], "running",
+                                       from_statuses=("created",))
+
+    sent = mentions.send(conn, task_id=tid, sender="pm", body="请提交复核结论",
+                         mentions=["dev"])
+    orch = _Orch()
+
+    def tick(seconds):
+        return mentions.process_due(
+            conn, now=_iso(BASE + timedelta(seconds=seconds)),
+            orchestrator=orch, db_path="db")
+
+    def delivery():
+        return conn.execute(
+            "SELECT * FROM mention_deliveries WHERE activity_id=?",
+            (sent["activity_id"],)).fetchone()
+
+    original = delivery()["id"]
+    reports = [tick(t) for t in (0, 300, 600, 900)]
+    row = delivery()
+    assert (row["state"], row["attempts"]) == ("pending", 0)
+    assert all(r["deferred"] == 1 for r in reports)
+    assert row["next_attempt_at"] == _iso(BASE + timedelta(seconds=1200))
+    assert f"runtime {RT} concurrency limit 3 reached" in row["last_error"]
+    assert human_todos.list_open(conn, kinds=["l3_ops"]) == []
+    assert not orch.calls
+    assert not conn.execute("SELECT 1 FROM runs WHERE task_id=?", (tid,)).fetchone()
+
+    # Suspending an occupant releases a slot without changing the runtime cap.
+    assert runs_service.set_status(conn, run["id"], "suspended",
+                                   suspend_kind=runs_service.SUSPEND_IDLE,
+                                   from_statuses=("running",))
+    assert tick(1199)["attempted"] == 0
+    assert tick(1200)["woken"] == 1
+    assert tick(1500)["attempted"] == 0
+    row = delivery()
+    assert (row["id"], row["state"], row["attempts"]) == (original, "woken", 1)
+    assert row["last_error"] is None and row["next_attempt_at"] is None
+    [review] = conn.execute("SELECT * FROM runs WHERE task_id=?", (tid,)).fetchall()
+    assert review["role_slug"] == "dev" and review["prompt"].startswith("[anvil:findings]")
+    assert "请提交复核结论" in review["prompt"]
+    assert orch.calls == [(review["id"], "wake")]
+
+
+def test_outbox_dispatch_waits_for_system_slot_without_reply_fallback(
+        env, monkeypatch):
+    from anvil.services import context_router
+
+    conn = env
+    monkeypatch.setattr(context_router, "route", lambda *a, **kw: {"mode": "dispatch"})
+    governance.update_limits(conn, max_parallel_system=1)
+    busy = tasks_service.create(conn, title="busy", assignee="pm")
+    run = runs_service.create_run(conn, "pm", busy["id"])
+    task = tasks_service.create(conn, title="dispatch", assignee="dev")
+    mentions.send(conn, task_id=task["id"], sender="human", body="独立处理",
+                  mentions=["dev"])
+    orch = _Orch()
+    report = mentions.process_due(conn, now=_iso(BASE), orchestrator=orch)
+    assert report["deferred"] == 1 and not orch.calls
+    assert not conn.execute("SELECT 1 FROM task_dispatches").fetchone()
+    assert not conn.execute("SELECT 1 FROM runs WHERE role_slug='dev'").fetchone()
+    assert runs_service.set_status(conn, run["id"], "abandoned",
+                                   from_statuses=("created",))
+    due = conn.execute("SELECT next_attempt_at FROM mention_deliveries").fetchone()[0]
+    assert mentions.process_due(conn, now=due, orchestrator=orch)["woken"] == 1
+    [child] = conn.execute("SELECT id, origin FROM runs WHERE role_slug='dev'").fetchall()
+    assert child["origin"] == "dispatch"
+    assert orch.calls == [(child["id"], "wake")]
+
+
+@pytest.mark.parametrize("limit", [0, 1])
+def test_outbox_only_defers_positive_role_capacity(env, monkeypatch, limit):
+    conn = env
+    monkeypatch.setattr(config, "MENTION_DELIVERY_MAX_ATTEMPTS", 2)
+    _role(conn, "reviewer", max_parallel=limit)
+    task = tasks_service.create(conn, title="handoff", assignee="reviewer")
+    other = tasks_service.create(conn, title="busy", assignee="reviewer")
+    busy = runs_service.create_run(conn, "reviewer", other["id"])
+    assert runs_service.set_status(conn, busy["id"], "running", from_statuses=("created",))
+    mentions.send(conn, task_id=task["id"], sender="pm", body="请处理",
+                  mentions=["reviewer"])
+    governance.set_freeze(conn, True)
+    assert mentions.process_due(conn, now=_iso(BASE))["retried"] == 1
+    governance.set_freeze(conn, False)
+    due = conn.execute("SELECT next_attempt_at FROM mention_deliveries").fetchone()[0]
+    report = mentions.process_due(conn, now=due, orchestrator=_Orch())
+    row = conn.execute("SELECT state, attempts FROM mention_deliveries").fetchone()
+    if limit:
+        assert report["deferred"] == 1
+        assert tuple(row) == ("notified", 1)
+    else:
+        assert report["undeliverable"] == 1
+        assert tuple(row) == ("undeliverable", 2)
+
+
+@pytest.mark.parametrize("status", ["done", "closed"])
+def test_outbox_drops_waiting_mention_if_task_finishes(env, status):
+    conn = env
+    governance.update_limits(conn, max_parallel_runtime=1)
+    busy = tasks_service.create(conn, title="busy", assignee="pm")
+    run = runs_service.create_run(conn, "pm", busy["id"])
+    tid = tasks_service.create(conn, title="handoff", assignee="dev")["id"]
+    mentions.send(conn, task_id=tid, sender="pm", body="请处理", mentions=["dev"])
+    orch = _Orch()
+    assert mentions.process_due(conn, orchestrator=orch)["deferred"] == 1
+    due = conn.execute("SELECT next_attempt_at FROM mention_deliveries").fetchone()[0]
+
+    assert tasks_service.transition_task(conn, tid, status, from_statuses=("todo",))
+    assert runs_service.set_status(conn, run["id"], "abandoned",
+                                   from_statuses=("created",))
+    assert mentions.process_due(conn, now=due, orchestrator=orch).get("suppressed") == 1
+    row = conn.execute("SELECT state, attempts FROM mention_deliveries").fetchone()
+    assert tuple(row) == ("suppressed", 0)
+    assert not orch.calls
+    assert not conn.execute("SELECT 1 FROM runs WHERE task_id=?", (tid,)).fetchone()
+
+
 # --- non-human mention cannot bypass stable human wait ---------------------
 
 
