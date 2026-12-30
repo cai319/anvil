@@ -224,3 +224,19 @@ def test_scheduler_wakes_orphan_delegation_with_closeout_class(env):
     assert conn.execute(
         "SELECT 1 FROM runs WHERE task_id='D2' AND role_slug='worker' "
         "AND status='created'").fetchone() is not None
+
+
+def test_mention_cannot_inherit_orphan_closeout_privileges(env):
+    conn = env
+    _running_run(conn, "worker", "T-MENTION-ACTIVE-1")
+    _running_run(conn, "worker", "T-MENTION-ACTIVE-2")
+    _task(conn, "P-MENTION")
+    assert tasks_service.transition_task(
+        conn, "P-MENTION", "done", from_statuses=("todo",))
+    child = {"id": "D-MENTION", "type": "delegation", "parent_id": "P-MENTION"}
+    assert governance.resolve_work_class(conn, child) == "closeout"
+    result = governance.admission_gate(
+        conn, child, "worker", communication=True, surface="mention.reply")
+    assert not result.allowed
+    assert result.facts["pool"] == "role"
+    assert result.facts["work_class"] == "communication"

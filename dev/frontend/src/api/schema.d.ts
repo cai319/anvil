@@ -8504,6 +8504,11 @@ export interface components {
             max_parallel_system?: number | null;
             /** Max Parallel Runtime */
             max_parallel_runtime?: number | null;
+            /**
+             * Communication Reserve
+             * @default 0
+             */
+            communication_reserve: number;
             /** Daily Token Budget */
             daily_token_budget?: number | null;
         } & {

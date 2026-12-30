@@ -330,7 +330,7 @@ def _load_capacity_inputs(conn: sqlite3.Connection, *, strict: bool) -> dict:
     keys = (
         "freeze", "max_parallel_system", "max_parallel_runtime",
         "closeout_reserve_role", "closeout_reserve_runtime",
-        "daily_token_budget",
+        "daily_token_budget", "communication_reserve",
     )
     marks = ",".join("?" for _ in keys)
     settings = rows(
@@ -340,7 +340,7 @@ def _load_capacity_inputs(conn: sqlite3.Connection, *, strict: bool) -> dict:
     marks = ",".join("?" for _ in statuses)
     active_runs = rows(
         "SELECT id, role_slug, task_id, workflow_id, step_id, status, "
-        "run_kind, started_at FROM runs "
+        "run_kind, origin, stage, started_at FROM runs "
         f"WHERE status IN ({marks}) ORDER BY started_at, id", statuses)
 
     # Resolve fallback per Slice, never for the entire database at once.
@@ -658,6 +658,7 @@ def _limits(settings: Mapping[str, str]) -> dict:
             "closeout_reserve_role", _RESERVE_DEFAULT)),
         "closeout_reserve_runtime": int(_number(
             "closeout_reserve_runtime", _RESERVE_DEFAULT)),
+        "communication_reserve": max(0, _int(settings.get("communication_reserve"))),
         "daily_token_budget": budget,
         "freeze": settings.get("freeze") == "1",
     }
@@ -676,6 +677,8 @@ def _token_for_active_slice(row: Mapping) -> tuple:
 
 
 def _build_capacity(snapshot: Mapping) -> dict:
+    from . import governance
+
     roles = snapshot["roles"]
     runs = snapshot["active_runs"]
     wid = str(snapshot.get("workflow_id") or "")
@@ -689,6 +692,9 @@ def _build_capacity(snapshot: Mapping) -> dict:
         or str(row.get("run_id") or "") in run_ids
     ]
     limits = _limits(snapshot["settings"])
+    reserve = limits["communication_reserve"]
+    communication_by_runtime: Counter[str] = Counter()
+    communication_total = 0
     role_tokens: dict[str, dict[tuple, dict]] = {}
     runtime_tokens: dict[str, dict[tuple, dict]] = {}
     system_tokens: dict[tuple, dict] = {}
@@ -721,13 +727,27 @@ def _build_capacity(snapshot: Mapping) -> dict:
                 "workflow_id": row.get("workflow_id"),
             })
         runtime_id = (roles.get(role) or {}).get("runtime_id")
+        if reserve and governance.is_communication_run(row):
+            communication_total += 1
+            if runtime_id:
+                communication_by_runtime[runtime_id] += 1
         if runtime_id:
             runtime_tokens.setdefault(runtime_id, {})[token] = {
                 "run_id": row.get("id"), "role_slug": role}
         system_tokens[token] = {"run_id": row.get("id"), "role_slug": role}
 
+    # Every planned Slice is execution work. Compute its effective ceilings
+    # once for the snapshot, including runtimes that have no active runs yet.
+    runtime_ids = {info["runtime_id"] for info in roles.values() if info.get("runtime_id")}
     return {
         "limits": limits,
+        "system_limit": governance.execution_pool_limit(
+            limits["system"], reserve, communication_total),
+        "runtime_limits": {
+            rid: governance.execution_pool_limit(
+                limits["runtime"], reserve, communication_by_runtime[rid])
+            for rid in runtime_ids
+        },
         "roles": roles,
         "role_tokens": role_tokens,
         "runtime_tokens": runtime_tokens,
@@ -763,7 +783,7 @@ def _capacity_available(conn: sqlite3.Connection, snap: Mapping,
     })
     limits, roles = capacity["limits"], capacity["roles"]
     system_used = len(capacity["system_tokens"])
-    if limits["freeze"] or system_used + sum(requested.values()) > limits["system"]:
+    if limits["freeze"] or system_used + sum(requested.values()) > capacity["system_limit"]:
         return False
     runtimes: Counter[str] = Counter()
     for role, count in requested.items():
@@ -776,7 +796,8 @@ def _capacity_available(conn: sqlite3.Connection, snap: Mapping,
             return False
         if runtime:
             runtimes[runtime] += count
-    return all(len(capacity["runtime_tokens"].get(rid, {})) + count <= limits["runtime"]
+    return all(len(capacity["runtime_tokens"].get(rid, {})) + count
+               <= capacity["runtime_limits"][rid]
                for rid, count in runtimes.items())
 
 
@@ -1282,7 +1303,7 @@ def build_plan(conn: sqlite3.Connection, workflow_id: str, *,
 
         # Runtime / system pool capacity allocation.
         if runtime_id:
-            rt_limit = max(0, int(limits.get("runtime", _RUNTIME_DEFAULT)))
+            rt_limit = capacity["runtime_limits"][runtime_id]
             rt_used = len(planned_runtime_tokens.get(runtime_id, {}))
             if rt_used >= rt_limit:
                 defer_item(
@@ -1294,7 +1315,7 @@ def build_plan(conn: sqlite3.Connection, workflow_id: str, *,
                               "used": rt_used, "pool": "runtime"},
                     reasons=reasons, priority=priority)
                 continue
-        system_limit = max(0, int(limits.get("system", _SYSTEM_DEFAULT)))
+        system_limit = capacity["system_limit"]
         system_used = len(planned_system_tokens)
         if system_used >= system_limit:
             defer_item(
@@ -1398,16 +1419,18 @@ def build_plan(conn: sqlite3.Connection, workflow_id: str, *,
         },
         "runtimes": {
             rid: {
-                "limit": limits.get("runtime"),
+                "limit": capacity["runtime_limits"][rid],
                 "used": len(tokens),
             }
             for rid, tokens in sorted(planned_runtime_tokens.items())
         },
         "system": {
-            "limit": limits.get("system"),
+            "limit": capacity["system_limit"],
             "used": len(planned_system_tokens),
         },
     }
+    if limits["communication_reserve"]:
+        resources["limits"]["communication_reserve"] = limits["communication_reserve"]
     plan = {
         "plan_version": 1,
         "workflow_id": workflow_id,

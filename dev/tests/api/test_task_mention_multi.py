@@ -224,3 +224,39 @@ async def test_legacy_single_target_request_is_unchanged(client, app, seeded):
         assert _deliveries(conn, row["id"]) == {"qa": "woken"}
     finally:
         conn.close()
+
+
+async def test_api_wake_and_scheduler_share_one_delivery_claim(
+        client, app, seeded, monkeypatch):
+    from anvil.services import mentions, mention_wake
+
+    created = await client.post(f"{API}/tasks", headers=auth_headers(),
+                                json=task_payload(id="T-RACE", assignee="pm"))
+    assert created.status_code == 201
+    seen = []
+
+    def wake(*args, **kwargs):
+        if seen:
+            seen.append("duplicate")
+            return True
+        seen.append("api")
+        other = open_conn(app.state.db_path)
+        try:
+            seen.append(mentions.process_due(other)["attempted"])
+            other.commit()
+        finally:
+            other.close()
+        return False  # the scheduler must be able to take over after the call
+
+    monkeypatch.setattr(mention_wake, "wake_mentioned_role", wake)
+    result = await client.post(
+        f"{API}/tasks/T-RACE/mention", headers=auth_headers("pm"),
+        json={"mentions": ["qa"], "message": "请会签"})
+    assert result.status_code == 200
+    assert seen == ["api", 0]
+    conn = open_conn(app.state.db_path)
+    try:
+        monkeypatch.setattr(mention_wake, "wake_mentioned_role", lambda *a, **kw: True)
+        assert mentions.process_due(conn)["woken"] == 1
+    finally:
+        conn.close()

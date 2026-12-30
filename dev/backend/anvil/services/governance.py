@@ -101,14 +101,19 @@ def set_setting(conn: sqlite3.Connection, key: str, value) -> None:
 
 def get_limits(conn: sqlite3.Connection) -> dict:
     """系统级 / 运行时级并发上限 + 每日 Token 预算（None = 不限）。"""
+    settings = dict(conn.execute(
+        "SELECT key, value FROM settings WHERE key IN ("
+        "'max_parallel_system','max_parallel_runtime','daily_token_budget',"
+        "'closeout_reserve_role','closeout_reserve_runtime','communication_reserve')"))
+
     def as_int(key: str, default: int) -> int:
-        raw = get_setting(conn, key)
+        raw = settings.get(key)
         try:
             return int(raw) if raw is not None and raw != "" else default
         except (TypeError, ValueError):
             return default
 
-    raw_budget = get_setting(conn, "daily_token_budget")
+    raw_budget = settings.get("daily_token_budget")
     try:
         daily_budget = int(raw_budget) if raw_budget not in (None, "") else None
     except (TypeError, ValueError):
@@ -116,6 +121,7 @@ def get_limits(conn: sqlite3.Connection) -> dict:
     return {
         "max_parallel_system": as_int("max_parallel_system", DEFAULT_MAX_PARALLEL_SYSTEM),
         "max_parallel_runtime": as_int("max_parallel_runtime", DEFAULT_MAX_PARALLEL_RUNTIME),
+        "communication_reserve": max(0, as_int("communication_reserve", 0)),
         "closeout_reserve_role": as_int(
             "closeout_reserve_role", DEFAULT_CLOSEOUT_RESERVE_ROLE),
         "closeout_reserve_runtime": as_int(
@@ -125,15 +131,46 @@ def get_limits(conn: sqlite3.Connection) -> dict:
 
 
 def update_limits(conn: sqlite3.Connection, *, max_parallel_system=None,
-                  max_parallel_runtime=None, daily_token_budget=None) -> dict:
-    if max_parallel_system is not None:
-        set_setting(conn, "max_parallel_system", int(max_parallel_system))
-    if max_parallel_runtime is not None:
-        set_setting(conn, "max_parallel_runtime", int(max_parallel_runtime))
+                  max_parallel_runtime=None, communication_reserve=None,
+                  daily_token_budget=None) -> dict:
+    """Validate the three interdependent limits and publish them atomically."""
+    from ..db.constants import set_setting as write_setting
+
+    changes = {}
+    for name, value in (("max_parallel_system", max_parallel_system),
+                        ("max_parallel_runtime", max_parallel_runtime),
+                        ("communication_reserve", communication_reserve)):
+        if value is None:
+            continue
+        if isinstance(value, bool) or not str(value).isdecimal():
+            raise ValueError(f"{name} must be a non-negative integer")
+        changes[name] = int(value)
     if daily_token_budget is not None:
-        set_setting(conn, "daily_token_budget",
-                    "" if daily_token_budget == "" else int(daily_token_budget))
-    return get_limits(conn)
+        changes["daily_token_budget"] = ("" if daily_token_budget == ""
+                                         else int(daily_token_budget))
+    with conn:
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        limits = {**get_limits(conn), **changes}
+        ceiling = min(limits["max_parallel_system"], limits["max_parallel_runtime"])
+        if limits["communication_reserve"] > max(0, ceiling - 1):
+            raise ValueError("通信预留须为系统和运行时分别保留至少一个执行槽")
+        for key, value in changes.items():
+            write_setting(conn, key, str(value))
+        return get_limits(conn)
+
+
+def is_communication_run(row) -> bool:
+    """Use the persisted run identity, never message text or a caller's work class."""
+    return not row["step_id"] and (
+        (row["origin"] == "mention" and row["stage"] == "reply")
+        or row["origin"] == "findings")
+
+
+def execution_pool_limit(limit: int, reserve: int, communicating: int) -> int:
+    """Active replies already consume their reserved slots in the shared pool."""
+    reserved = min(max(0, reserve), max(0, limit - 1))
+    return limit - max(0, reserved - communicating)
 
 
 def _load_role_definitions(conn: sqlite3.Connection) -> dict[str, dict]:
@@ -171,29 +208,13 @@ def runtime_of_role(conn: sqlite3.Connection, role: str,
 def _active_run_rows(conn: sqlite3.Connection, *,
                      exclude_run_id: str | None = None):
     """当前活跃 run（正在创建/投影/运行）；空闲 claim 与挂起会话不占并发额度。"""
-    q = ("SELECT role_slug, task_id FROM runs WHERE status IN "
+    q = ("SELECT role_slug, task_id, step_id, origin, stage FROM runs WHERE status IN "
          f"({run_status.sql_placeholders(run_status.EXECUTING_RUN_STATUSES)})")
     params: list = list(run_status.EXECUTING_RUN_STATUSES)
     if exclude_run_id:
         q += " AND id<>?"
         params.append(str(exclude_run_id))
     return conn.execute(q, params).fetchall()
-
-
-def _active_count(conn: sqlite3.Connection, runtime_id: str | None = None,
-                  *, role_definitions: dict[str, dict] | None = None,
-                  exclude_run_id: str | None = None) -> int:
-    rows = _active_run_rows(conn, exclude_run_id=exclude_run_id)
-    if runtime_id is None:
-        return len(rows)
-    # 一次取角色定义后按 runtime 归属计数；不再为每个角色单独查 roles。
-    definitions = (role_definitions if role_definitions is not None
-                   else _load_role_definitions(conn))
-    return sum(
-        1 for r in rows
-        if r["role_slug"]
-        and _runtime_from_definition(definitions.get(r["role_slug"])) == runtime_id
-    )
 
 
 def _role_active_count(conn: sqlite3.Connection, role: str,
@@ -890,6 +911,7 @@ def admission_gate(conn: sqlite3.Connection, task, role: str, *,
                    work_class: str | None = None,
                    now: str | None = None,
                    surface: str = "dispatch",
+                   communication: bool = False,
                    exclude_run_id: str | None = None,
                    role_definitions: dict[str, dict] | None = None,
                    audit: bool = True,
@@ -921,7 +943,7 @@ def admission_gate(conn: sqlite3.Connection, task, role: str, *,
             conn, task_dict, role, work_class=resolved,
             role_definitions=role_definitions,
             exclude_run_id=exclude_run_id,
-            step_less=True)
+            step_less=True, communication=communication)
     except ClaimDenied as exc:
         result = _admission_blocked(
             reason=str(exc), blocked_by="governance", facts=exc.facts)
@@ -1112,7 +1134,8 @@ def check_claim_allowed(conn: sqlite3.Connection, task: dict, role: str,
                         *, work_class: str | None = None,
                         role_definitions: dict[str, dict] | None = None,
                         exclude_run_id: str | None = None,
-                        step_less: bool = False) -> None:
+                        step_less: bool = False,
+                        communication: bool = False) -> None:
     """认领前的治理闸门：全场冻结 / 每日 Token 预算达限 / 并发达限 → ClaimDenied(409)。
 
     ``work_class`` 缺省按 execution；closeout/verification 可使用保留槽位，
@@ -1120,6 +1143,9 @@ def check_claim_allowed(conn: sqlite3.Connection, task: dict, role: str,
     准入：运行时/系统池额外预留 step 名额，避免背景无步骤 run 长期占满。
     """
     resolved = resolve_work_class(conn, task, work_class)
+    # Internal admission only. Public claim work classes remain unchanged.
+    if communication and step_less:
+        resolved = "communication"
     if is_frozen(conn):
         raise ClaimDenied("global freeze active", _denial_facts(
             work_class=resolved, pool="freeze", pool_name="freeze",
@@ -1166,55 +1192,42 @@ def check_claim_allowed(conn: sqlite3.Connection, task: dict, role: str,
                     role_definitions=role_definitions,
                     exclude_run_id=exclude_run_id)))
 
-    # 并发闸门：运行时级（避免同一订阅被打爆）
-    runtime_id = runtime_of_role(
-        conn, role, role_definitions=role_definitions)
-    runtime_cap = _reserved_cap(
-        limits["max_parallel_runtime"], limits["closeout_reserve_runtime"],
-        work_class=resolved)
-    if step_less and resolved == WORK_CLASS_EXECUTION:
-        runtime_cap = _step_less_cap(
-            runtime_cap, getattr(config, "STEP_LESS_RESERVE_RUNTIME", 1))
+    # Runtime and system decisions use the same snapshot. For a reply, an
+    # executing workflow step already satisfies one unit of step protection.
+    runtime_id = runtime_of_role(conn, role, role_definitions=role_definitions)
+    rows = _active_run_rows(conn, exclude_run_id=exclude_run_id)
+    pools = []
     if runtime_id is not None:
-        active = _active_count(
-            conn, runtime_id, role_definitions=role_definitions,
-            exclude_run_id=exclude_run_id)
-        if active >= runtime_cap:
-            occupants = _pool_occupants(
-                conn, "runtime", runtime_id=runtime_id,
-                role_definitions=role_definitions,
-                exclude_run_id=exclude_run_id)
-            message = (
-                f"runtime {runtime_id} concurrency limit {runtime_cap} reached "
-                f"(work class {resolved}, current {active})")
-            raise ClaimDenied(message, _denial_facts(
-                work_class=resolved, pool="runtime",
-                pool_name=f"runtime:{runtime_id}", current=active,
-                limit=runtime_cap, occupants=occupants, detail=message,
-                step_less_active=_step_less_active_count(
-                    conn, "runtime", runtime_id=runtime_id,
-                    role_definitions=role_definitions,
-                    exclude_run_id=exclude_run_id)))
+        local = [r for r in rows if r["role_slug"] and _runtime_from_definition(
+            role_definitions.get(r["role_slug"])) == runtime_id]
+        pools.append(("runtime", local, config.STEP_LESS_RESERVE_RUNTIME))
+    pools.append(("system", rows, config.STEP_LESS_RESERVE_SYSTEM))
 
-    # 并发闸门：系统级（对所有工作类别一致，保留槽位不豁免系统上限）
-    system_cap = limits["max_parallel_system"]
-    if step_less and resolved == WORK_CLASS_EXECUTION:
-        system_cap = _step_less_cap(
-            system_cap, getattr(config, "STEP_LESS_RESERVE_SYSTEM", 1))
-    system_active = _active_count(conn, exclude_run_id=exclude_run_id)
-    if system_active >= system_cap:
-        occupants = _pool_occupants(
-            conn, "system", role_definitions=role_definitions,
-            exclude_run_id=exclude_run_id)
-        message = (
-            f"system concurrency limit {system_cap} reached "
-            f"(work class {resolved}, current {system_active})")
+    for pool, occupants, step_reserve in pools:
+        active = len(occupants)
+        cap = limits[f"max_parallel_{pool}"]
+        steps = sum(bool(r["step_id"]) for r in occupants)
+        if resolved == "communication":
+            cap = _step_less_cap(cap, max(0, step_reserve - steps))
+        else:
+            cap = execution_pool_limit(
+                cap, limits["communication_reserve"],
+                sum(is_communication_run(r) for r in occupants))
+            if pool == "runtime":
+                cap = _reserved_cap(cap, limits["closeout_reserve_runtime"],
+                                    work_class=resolved)
+            if step_less and resolved == WORK_CLASS_EXECUTION:
+                cap = _step_less_cap(cap, step_reserve)
+        if active < cap:
+            continue
+        name = f"runtime:{runtime_id}" if pool == "runtime" else pool
+        message = (f"{name.replace(':', ' ', 1)} concurrency limit {cap} reached "
+                   f"(work class {resolved}, current {active})")
         raise ClaimDenied(message, _denial_facts(
-            work_class=resolved, pool="system", pool_name="system",
-            current=system_active, limit=system_cap, occupants=occupants,
-            detail=message,
-            step_less_active=_step_less_active_count(
-                conn, "system", role_definitions=role_definitions,
+            work_class=resolved, pool=pool, pool_name=name, current=active,
+            limit=cap, detail=message, step_less_active=active - steps,
+            occupants=_pool_occupants(
+                conn, pool, runtime_id=runtime_id, role_definitions=role_definitions,
                 exclude_run_id=exclude_run_id)))
 
 

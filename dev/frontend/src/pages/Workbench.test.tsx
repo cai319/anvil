@@ -35,14 +35,69 @@ it("shows mixed settings and sends only the selected bundle in one request", asy
   expect(control.indeterminate).toBe(false);
 });
 
-function setupGovernance() {
+function setupGovernance(budget: Partial<Awaited<ReturnType<typeof api.getBudget>>> = {}) {
   vi.spyOn(queries, "freeze").mockResolvedValue({ frozen: false });
   vi.spyOn(queries, "tokens").mockResolvedValue({ input_tokens: 0, output_tokens: 0, total_tokens: 0, today_total_tokens: 0, by_role: [], by_day: [] });
-  vi.spyOn(api, "getBudget").mockResolvedValue({} as Awaited<ReturnType<typeof api.getBudget>>);
+  vi.spyOn(api, "getBudget").mockResolvedValue(budget as Awaited<ReturnType<typeof api.getBudget>>);
   vi.spyOn(api, "getSandboxStatus").mockResolvedValue({} as Awaited<ReturnType<typeof api.getSandboxStatus>>);
   vi.spyOn(api, "getReconcile").mockResolvedValue({ counts: { stale_workflows: 1 } } as Awaited<ReturnType<typeof api.getReconcile>>);
   vi.spyOn(api, "getHitlMetrics").mockResolvedValue({} as Awaited<ReturnType<typeof api.getHitlMetrics>>);
 }
+
+it("previews the communication preset and preserves the token budget until explicit save", async () => {
+  window.history.replaceState(null, "", "/governance?tab=budget");
+  setupGovernance({ communication_reserve: 0, daily_token_budget: 24000 });
+  const save = vi.spyOn(api, "updateBudget").mockResolvedValue({});
+  render(<Governance />);
+  const preset = await screen.findByRole("button", { name: /6 执行.*2 通信/ });
+  expect(screen.getByText(/弹性调度/)).toBeTruthy();
+  fireEvent.click(preset);
+  expect(save).not.toHaveBeenCalled();
+  expect(screen.getByText(/每个运行时最多 6 个.*全系统最多 7 个/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() => expect(save).toHaveBeenCalledWith({
+    max_parallel_runtime: 8, max_parallel_system: 9, communication_reserve: 2, daily_token_budget: "24000",
+  }));
+});
+
+it("keeps at least one execution slot in both pools and validates manual edits", async () => {
+  window.history.replaceState(null, "", "/governance?tab=budget");
+  setupGovernance({ communication_reserve: 1, max_parallel_runtime: 4, max_parallel_system: 3 });
+  const save = vi.spyOn(api, "updateBudget").mockResolvedValue({});
+  render(<Governance />);
+  const reserve = await screen.findByLabelText("通信预留") as HTMLInputElement;
+  const submit = screen.getByRole("button", { name: "保存" }) as HTMLButtonElement;
+  expect(reserve.value).toBe("1");
+  expect(reserve.max).toBe("2");
+  for (const value of ["-1", "1.5", "3", ""]) {
+    fireEvent.change(reserve, { target: { value } });
+    expect(submit.disabled).toBe(true);
+  }
+  fireEvent.change(reserve, { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText("运行时并发"), { target: { value: "1" } });
+  expect(reserve.max).toBe("0");
+  expect(submit.disabled).toBe(true);
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.change(reserve, { target: { value: "0" } });
+  fireEvent.click(submit);
+  await waitFor(() => expect(save).toHaveBeenCalledWith({
+    max_parallel_runtime: 1, max_parallel_system: 3, communication_reserve: 0, daily_token_budget: "",
+  }));
+});
+
+it("preserves the budget contract on servers without communication reserves", async () => {
+  window.history.replaceState(null, "", "/governance?tab=budget");
+  setupGovernance({ max_parallel_runtime: 3, max_parallel_system: 5 });
+  const save = vi.spyOn(api, "updateBudget").mockResolvedValue({});
+  render(<Governance />);
+  await screen.findByDisplayValue("5");
+  expect(screen.queryByLabelText("通信预留")).toBeNull();
+  expect(screen.queryByRole("button", { name: /6 执行/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() => expect(save).toHaveBeenCalledWith({
+    max_parallel_runtime: 3, max_parallel_system: 5, daily_token_budget: "",
+  }));
+});
 
 it("explains all reconciliation actions including disabled actions on focus", async () => {
   setupGovernance();

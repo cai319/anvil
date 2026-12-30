@@ -152,9 +152,13 @@ def update_budget(body: dict, conn=Depends(get_db), auth: Auth = Depends(require
     只更新请求里出现的字段；`daily_token_budget: ""` 表示清除预算（不限）。
     """
     kwargs = {k: body[k] for k in (
-        "max_parallel_system", "max_parallel_runtime", "daily_token_budget"
+        "max_parallel_system", "max_parallel_runtime", "communication_reserve",
+        "daily_token_budget"
     ) if k in body}
-    return services.governance.update_limits(conn, **kwargs)
+    try:
+        return services.governance.update_limits(conn, **kwargs)
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/control/dispatch-decision")

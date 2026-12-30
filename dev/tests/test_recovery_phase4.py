@@ -199,6 +199,7 @@ def test_outbox_retries_reviewer_handoff_after_runtime_capacity_returns(
     conn = env
     monkeypatch.setattr(config, "MENTION_DELIVERY_MAX_ATTEMPTS", 3)
     monkeypatch.setattr(config, "MENTION_DELIVERY_DEFER_SECONDS", 300)
+    monkeypatch.setattr(config, "SCHEDULER_INTERVAL", 5)
     monkeypatch.setattr(config, "STEP_LESS_RESERVE_RUNTIME", 1)
     governance.update_limits(conn, max_parallel_runtime=4)
     tid = tasks_service.create(
@@ -230,7 +231,7 @@ def test_outbox_retries_reviewer_handoff_after_runtime_capacity_returns(
     row = delivery()
     assert (row["state"], row["attempts"]) == ("pending", 0)
     assert all(r["deferred"] == 1 for r in reports)
-    assert row["next_attempt_at"] == _iso(BASE + timedelta(seconds=1200))
+    assert row["next_attempt_at"] == _iso(BASE + timedelta(seconds=905))
     assert f"runtime {RT} concurrency limit 3 reached" in row["last_error"]
     assert human_todos.list_open(conn, kinds=["l3_ops"]) == []
     assert not orch.calls
@@ -240,8 +241,8 @@ def test_outbox_retries_reviewer_handoff_after_runtime_capacity_returns(
     assert runs_service.set_status(conn, run["id"], "suspended",
                                    suspend_kind=runs_service.SUSPEND_IDLE,
                                    from_statuses=("running",))
-    assert tick(1199)["attempted"] == 0
-    assert tick(1200)["woken"] == 1
+    assert tick(904)["attempted"] == 0
+    assert tick(905)["woken"] == 1
     assert tick(1500)["attempted"] == 0
     row = delivery()
     assert (row["id"], row["state"], row["attempts"]) == (original, "woken", 1)
@@ -250,6 +251,18 @@ def test_outbox_retries_reviewer_handoff_after_runtime_capacity_returns(
     assert review["role_slug"] == "dev" and review["prompt"].startswith("[anvil:findings]")
     assert "请提交复核结论" in review["prompt"]
     assert orch.calls == [(review["id"], "wake")]
+
+    # Repeated attempts share a routing audit, identical new messages do not.
+    again = mentions.send(conn, task_id=tid, sender="pm", body="请提交复核结论",
+                          mentions=["dev"])
+    second = conn.execute(
+        "SELECT id FROM mention_deliveries WHERE activity_id=?",
+        (again["activity_id"],)).fetchone()["id"]
+    assert tick(1505)["attempted"] == 1
+    assert [r[0] for r in conn.execute(
+        "SELECT json_extract(payload_json, '$.delivery_id') FROM audit "
+        "WHERE task_id=? AND action='context.routing' ORDER BY id",
+        (tid,))] == [original, second]
 
 
 def test_outbox_dispatch_waits_for_system_slot_without_reply_fallback(
@@ -372,3 +385,129 @@ def test_human_mention_still_resumes_suspended_waiting_run(env):
         "human", None)
     assert woke is True
     assert orch.calls == [(run_id, "resume")]
+
+
+@pytest.mark.parametrize("board", [False, True])
+def test_communication_uses_a_free_slot_when_steps_already_occupy_the_reserve(
+        env, monkeypatch, board):
+    from anvil.services import findings
+
+    conn = env
+    monkeypatch.setattr(config, "STEP_LESS_RESERVE_RUNTIME", 1)
+    monkeypatch.setattr(config, "STEP_LESS_RESERVE_SYSTEM", 1)
+    governance.update_limits(conn, max_parallel_runtime=4, max_parallel_system=4)
+    _role(conn, "worker", max_parallel=4)
+    for i in range(3):
+        work = tasks_service.create(conn, title=f"work {i}", assignee="worker")
+        runs_service.create_run(conn, "worker", work["id"], step_id=f"S{i}")
+    tid = tasks_service.create(conn, title="review", assignee="pm",
+                               assignees=["pm", "dev"], issue_board_enabled=board)["id"]
+    if board:
+        findings.add_reviewers(conn, tid, ["dev"])
+    # Normal dispatch must still respect the step reserve.
+    gate = governance.admission_gate(conn, _task_row(conn, tid), "dev",
+                                     surface="mention.dispatch")
+    assert not gate.allowed and gate.facts["limit"] == 3
+    orch = _Orch()
+    mentions.send(conn, task_id=tid, sender="pm", body="移交结果", mentions=["dev"])
+    assert mentions.process_due(conn, orchestrator=orch)["woken"] == 1
+    assert len(orch.calls) == 1
+    other = tasks_service.create(conn, title="next", assignee="pm")
+    mentions.send(conn, task_id=other["id"], sender="dev", body="确认", mentions=["pm"])
+    assert mentions.process_due(conn, orchestrator=orch)["deferred"] == 1
+    assert len(orch.calls) == 1
+
+
+def test_reserved_capacity_supports_six_steps_and_two_handoffs(env):
+    conn = env
+    governance.update_limits(conn, max_parallel_runtime=8, max_parallel_system=9,
+                             communication_reserve=2)
+    _role(conn, "worker", max_parallel=10)
+    orch = _Orch()
+    for i in range(6):
+        work = tasks_service.create(conn, title=f"work {i}", assignee="worker")
+        governance.check_claim_allowed(conn, work, "worker")
+        runs_service.create_run(conn, "worker", work["id"], step_id=f"S{i}")
+    with pytest.raises(governance.ClaimDenied) as full:
+        governance.check_claim_allowed(conn, {}, "worker")
+    assert full.value.facts["limit"] == 6
+    with pytest.raises(governance.ClaimDenied) as invalid:
+        governance.check_claim_allowed(conn, {}, "worker", work_class="communication")
+    assert invalid.value.facts["pool"] == "invalid"
+    _role(conn, "reviewer")
+    for i, recipient in enumerate(("dev", "reviewer", "dev")):
+        dest = tasks_service.create(conn, title=f"review {i}", assignee=recipient)
+        mentions.send(conn, task_id=dest["id"], sender="pm", body="核对",
+                      mentions=[recipient])
+    report = mentions.process_due(conn, orchestrator=orch)
+    assert (report["woken"], report["deferred"]) == (2, 1)
+    assert len(orch.calls) == 2
+    assert conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 8
+    governance.check_claim_allowed(conn, {}, "worker", work_class="closeout")
+
+
+def test_mention_resume_reserves_the_last_slot_before_pump(env):
+    conn = env
+    governance.update_limits(conn, max_parallel_runtime=1, max_parallel_system=1)
+    for role in ("pm", "dev"):
+        task = tasks_service.create(conn, title=role, assignee=role)
+        run = runs_service.create_run(conn, role, task["id"])
+        assert runs_service.set_status(conn, run["id"], "suspended",
+                                       suspend_kind=runs_service.SUSPEND_IDLE,
+                                       from_statuses=("created",))
+        if role == "pm":
+            first, first_run = task, run
+
+    class InterleavingPump(_Orch):
+        def pump(self, db_path, run_id, event, payload=None):
+            super().pump(db_path, run_id, event, payload)
+            if run_id == first_run["id"]:
+                mention_wake.wake_mentioned_role(
+                    conn, self, "db", task, "dev", "并发请求", "human", None,
+                    outcome=second)
+            return False
+
+    second = {}
+    orch = InterleavingPump()
+    result = mention_wake.wake_mentioned_role(
+        conn, orch, "db", first, "pm", "继续", "human", None)
+    assert orch.calls == [(first_run["id"], "resume")]
+    assert second["facts"]["pool"] == "runtime"
+    assert not result
+    # A rejected pump must give the slot back and preserve the original wait.
+    current = runs_service.get_run(conn, first_run["id"])
+    assert (current["status"], current["suspend_kind"]) == ("suspended", "idle")
+    assert mention_wake.wake_mentioned_role(
+        conn, _Orch(), "db", task, "dev", "重试", "human", None)
+
+
+@pytest.mark.parametrize("transfer", ["queued", "running"])
+def test_resume_capacity_transferred_to_active_delivery(env, transfer):
+    from anvil.services import run_delivery
+
+    conn = env
+    governance.update_limits(conn, max_parallel_runtime=1)
+    task = tasks_service.create(conn, title="handoff", assignee="dev")
+    run = runs_service.create_run(conn, "dev", task["id"])
+    assert runs_service.set_status(conn, run["id"], "suspended",
+                                   suspend_kind=runs_service.SUSPEND_IDLE,
+                                   from_statuses=("created",))
+
+    class Owner(_Orch):
+        def pump(self, db_path, run_id, event, payload=None):
+            super().pump(db_path, run_id, event, payload)
+            if transfer == "queued":
+                run_delivery.enqueue(conn, run_id)
+            else:
+                runs_service.set_status(conn, run_id, "running",
+                                        from_statuses=("projecting",))
+
+    orch = Owner()
+    assert mention_wake.wake_mentioned_role(
+        conn, orch, "db", task, "dev", "继续", "human", None)
+    assert orch.calls == [(run["id"], "resume")]
+    expected = "projecting" if transfer == "queued" else "running"
+    assert runs_service.get_run(conn, run["id"])["status"] == expected
+    with pytest.raises(governance.ClaimDenied) as full:
+        governance.check_claim_allowed(conn, {}, "pm")
+    assert full.value.facts["pool"] == "runtime"

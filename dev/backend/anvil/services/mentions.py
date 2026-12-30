@@ -15,6 +15,7 @@ machine, and ``process_due`` is the scheduler outbox (wake + backoff + L3 ops).
 """
 from __future__ import annotations
 
+import math
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -193,7 +194,7 @@ def record_delivery_for_activity(conn: sqlite3.Connection, activity_id: int,
 def send(conn: sqlite3.Connection, *, task_id: str, sender: str, body: str,
          mentions, thread_id: str | None = None,
          reply_to: str | int | None = None,
-         intent_flags: dict | None = None) -> dict:
+         intent_flags: dict | None = None, commit: bool = True) -> dict:
     """Write one mention activity plus one delivery row per recipient.
 
     The legacy payload keys (``target``/``message``) are preserved; new rows
@@ -220,7 +221,9 @@ def send(conn: sqlite3.Connection, *, task_id: str, sender: str, body: str,
     # require several humans to answer the same gate.
     if flags.get("decision") and recipients != [HUMAN]:
         raise ValueError("decision requires a single human recipient")
-    tasks_service.mention(conn, task_id, sender, primary, message, **flags)
+    # The caller may own the transaction for a request-bound reply. Never
+    # commit the activity separately from the delivery rows assembled below.
+    tasks_service.mention(conn, task_id, sender, primary, message, commit=False, **flags)
     row = conn.execute(
         "SELECT id, payload_json FROM activities "
         "WHERE task_id=? AND kind='mention' ORDER BY id DESC LIMIT 1",
@@ -251,7 +254,8 @@ def send(conn: sqlite3.Connection, *, task_id: str, sender: str, body: str,
             source_address=jdumps(source_address) if source_address else None,
             target_address=jdumps(target_address) if target_address else None,
             reply_scope=reply_scope)
-    conn.commit()
+    if commit:
+        conn.commit()
     result = {
         "activity_id": activity_id,
         "recipients": recipients,
@@ -286,7 +290,8 @@ def thread_parent(conn: sqlite3.Connection, *, task_id: str,
 
 
 def reply(conn: sqlite3.Connection, *, activity_id, sender: str, body: str,
-          mentions=None, intent_flags: dict | None = None) -> dict:
+          mentions=None, intent_flags: dict | None = None,
+          commit: bool = True) -> dict:
     """Append a reply message to a mention thread and deliver it.
 
     A reply is a *new* activity (the parent is never mutated).  Its deliveries
@@ -316,7 +321,7 @@ def reply(conn: sqlite3.Connection, *, activity_id, sender: str, body: str,
     return send(
         conn, task_id=str(parent["task_id"]), sender=sender, body=body,
         mentions=mentions, thread_id=thread_id, reply_to=int(parent["id"]),
-        intent_flags=flags)
+        intent_flags=flags, commit=commit)
 
 
 # --- read surface -----------------------------------------------------------
@@ -529,10 +534,12 @@ def mark(conn: sqlite3.Connection, delivery_id: str, state: str, *,
     resolved_by = (by or "system") if state in TERMINAL_STATES else None
     conn.execute(
         "UPDATE mention_deliveries SET state=?, updated_at=?, "
+        "next_attempt_at=CASE WHEN ? THEN NULL ELSE next_attempt_at END, "
         "resolved_at=COALESCE(?, resolved_at), "
         "resolved_by=COALESCE(?, resolved_by), "
         "last_error=COALESCE(?, last_error) WHERE id=?",
-        (state, stamp, resolved_at, resolved_by, note, str(delivery_id)))
+        (state, stamp, state not in (PENDING, NOTIFIED), resolved_at,
+         resolved_by, note, str(delivery_id)))
     if state in (WOKEN, READ, ANSWERED, SUPPRESSED):
         resolve_delivery_ops(
             conn, task_id=row["task_id"], role_slug=str(row["role_slug"]),
@@ -583,7 +590,7 @@ def suppress_for_activity(conn: sqlite3.Connection, activity_id: int, *,
         "WHERE activity_id=?", (int(activity_id),)).fetchall()
     cur = conn.execute(
         "UPDATE mention_deliveries SET state=?, updated_at=?, resolved_at=?, "
-        "resolved_by=?, last_error=COALESCE(?, last_error) "
+        "resolved_by=?, next_attempt_at=NULL, last_error=COALESCE(?, last_error) "
         "WHERE activity_id=? AND state IN "
         "('pending','notified','woken','undeliverable')",
         (SUPPRESSED, stamp, stamp, "suppress", note, int(activity_id)))
@@ -741,6 +748,32 @@ def _add_seconds(stamp: str, seconds: int) -> str:
     return (base + timedelta(seconds=int(seconds))).isoformat()
 
 
+def claim_wake(conn: sqlite3.Connection, delivery_id: str, now: str, *,
+               attempts: int = 0, next_at: str | None = None) -> str | None:
+    """Reserve one pending delivery across the commit before an external pump.
+
+    Use the same two-minute crash recovery window as review dispatch. A stale
+    batch cannot reclaim a row that another sender has already rescheduled.
+    """
+    if next_at is not None and next_at > now:
+        return None
+    lease = _add_seconds(now, 120)
+    claimed = conn.execute(
+        "UPDATE mention_deliveries SET next_attempt_at=? WHERE id=? "
+        "AND state IN ('pending','notified') AND attempts=? AND next_attempt_at IS ?",
+        (lease, delivery_id, attempts, next_at))
+    return lease if claimed.rowcount else None
+
+
+def release_wake(conn: sqlite3.Connection, delivery_id: str, lease: str) -> bool:
+    """Only the current owner may settle a still pending delivery."""
+    owned = conn.execute(
+        "UPDATE mention_deliveries SET next_attempt_at=NULL WHERE id=? "
+        "AND state IN ('pending','notified') AND next_attempt_at=?",
+        (delivery_id, lease))
+    return bool(owned.rowcount)
+
+
 def _target_available(conn: sqlite3.Connection, target: str) -> bool:
     from . import roles
 
@@ -794,12 +827,14 @@ def _capacity_blocked(outcome: dict) -> bool:
 
 
 def _defer_delivery(conn: sqlite3.Connection, row: sqlite3.Row,
-                    reason: str, now: str) -> str:
+                    reason: str, now: str, *, capacity: bool = False) -> str:
     """Keep a temporarily undeliverable delivery pending without spending retry."""
     from .. import config
 
     delay = max(1, int(getattr(
         config, "MENTION_DELIVERY_DEFER_SECONDS", 300) or 300))
+    if capacity:
+        delay = min(delay, max(1, math.ceil(config.SCHEDULER_INTERVAL)))
     next_at = _add_seconds(now, delay)
     conn.execute(
         "UPDATE mention_deliveries SET last_error=?, next_attempt_at=?, "
@@ -826,6 +861,10 @@ def _attempt_delivery(conn: sqlite3.Connection, row: sqlite3.Row, *,
                 conn, row, payload, orchestrator=orchestrator, db_path=db_path, now=now)
         except Exception as exc:  # isolate an unavailable review from the outbox batch
             return _fail_delivery(conn, row, type(exc).__name__, now)
+    lease = claim_wake(conn, row["id"], now, attempts=row["attempts"],
+                       next_at=row["next_attempt_at"])
+    if not lease:
+        return DEFERRED_OUTCOME
     target = str(row["role_slug"])
     from . import tasks as tasks_service
     from . import workflow as workflow_service
@@ -843,7 +882,9 @@ def _attempt_delivery(conn: sqlite3.Connection, row: sqlite3.Row, *,
     message = str(payload.get("message") or "")
     sender = activity["role_slug"] or HUMAN
     wf = workflow_service.get_for_task(conn, activity["task_id"])
+    conn.commit()  # publish ownership before waking outside the write lock
     outcome: dict = {}
+    error = None
     try:
         woke = mention_wake.wake_mentioned_role(
             conn, orchestrator, db_path, task, target, message, sender, wf,
@@ -851,14 +892,20 @@ def _attempt_delivery(conn: sqlite3.Connection, row: sqlite3.Row, *,
             source_run_id=activity["run_id"],
             source_step_id=activity["step_id"],
             request_id=str(row["id"]) if int(row["reply_required"] or 0) else None,
-            outcome=outcome)
+            delivery_id=str(row["id"]), outcome=outcome)
     except Exception as exc:  # noqa: BLE001 - one delivery must not stop the batch
-        return _fail_delivery(conn, row, f"{type(exc).__name__}: {exc}", now)
+        error = f"{type(exc).__name__}: {exc}"
+    if not release_wake(conn, row["id"], lease):
+        return DEFERRED_OUTCOME
+    if error:
+        return _fail_delivery(conn, row, error, now)
     if not woke:
         reason = str(outcome.get("reason") or "").strip()
-        if outcome.get("status") == DEFERRED_OUTCOME or _capacity_blocked(outcome):
+        capacity = _capacity_blocked(outcome)
+        if outcome.get("status") == DEFERRED_OUTCOME or capacity:
             # A busy target or a full pool has not attempted delivery yet.
-            return _defer_delivery(conn, row, reason or "target busy", now)
+            return _defer_delivery(conn, row, reason or "target busy", now,
+                                   capacity=capacity)
         detail = (f"wake blocked: {reason}" if reason else "wake produced no run")
         return _fail_delivery(conn, row, detail, now)
     conn.execute(
@@ -888,7 +935,7 @@ def process_due(conn: sqlite3.Connection, *, orchestrator=None, db_path=None,
         "WHERE state IN ('pending','notified') "
         "  AND role_slug NOT IN ('human','system','workflow') "
         "  AND (next_attempt_at IS NULL OR next_attempt_at <= ?) "
-        "ORDER BY COALESCE(next_attempt_at, ''), id LIMIT ?",
+        "ORDER BY COALESCE(next_attempt_at, created_at), activity_id, id LIMIT ?",
         (stamp, batch)).fetchall()
     report = {"attempted": len(rows), "woken": 0, "retried": 0,
               "undeliverable": 0, "deferred": 0}

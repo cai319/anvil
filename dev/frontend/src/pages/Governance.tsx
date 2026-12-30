@@ -42,17 +42,6 @@ function auditAction(row: AuditRow): string {
   return row.action;
 }
 
-interface BudgetInfo {
-  role: string | null;
-  input_tokens: number;
-  output_tokens: number;
-  total_tokens: number;
-  today_total_tokens: number;
-  max_parallel_system?: number;
-  max_parallel_runtime?: number;
-  daily_token_budget?: number | null;
-}
-
 interface TokenRole {
   role: string;
   input_tokens: number;
@@ -71,6 +60,10 @@ interface TokenSummary {
 const fmt = (n: number) => n.toLocaleString();
 const pct = (ratio: number) => `${(ratio * 100).toFixed(1)}%`;
 
+function validCount(input: string) {
+  const value = Number(input);
+  return input !== "" && Number.isSafeInteger(value) && value >= 0;
+}
 
 export function Governance() {
   const [frozen, setFrozen] = useState(false);
@@ -84,8 +77,9 @@ export function Governance() {
   const [repairing, setRepairing] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
   const [limits, setLimits] = useState({
-    max_parallel_system: 6,
-    max_parallel_runtime: 4,
+    max_parallel_system: "6",
+    max_parallel_runtime: "4",
+    communication_reserve: undefined as string | undefined,
     daily_token_budget: "",
   });
   const [error, setError] = useState<string | null>(null);
@@ -126,11 +120,11 @@ export function Governance() {
       setSandbox(s);
       setReconcile(r);
       setHitl(parseHitlMetrics(h));
-      const bb = b as BudgetInfo;
       if (!editing.current) setLimits({
-        max_parallel_system: bb.max_parallel_system ?? 6,
-        max_parallel_runtime: bb.max_parallel_runtime ?? 4,
-        daily_token_budget: bb.daily_token_budget == null ? "" : String(bb.daily_token_budget),
+        max_parallel_system: String(b.max_parallel_system ?? 6),
+        max_parallel_runtime: String(b.max_parallel_runtime ?? 4),
+        communication_reserve: b.communication_reserve?.toString(),
+        daily_token_budget: b.daily_token_budget == null ? "" : String(b.daily_token_budget),
       });
       setLoaded(true);
     } catch (e) {
@@ -138,11 +132,33 @@ export function Governance() {
     }
   };
 
+  const system = Number(limits.max_parallel_system);
+  const runtime = Number(limits.max_parallel_runtime);
+  const supportsReserve = limits.communication_reserve !== undefined;
+  const reserve = Number(limits.communication_reserve ?? 0);
+  const maxReserve = Math.max(0, Math.min(system, runtime) - 1);
+  let limitError: string | null = null;
+  if (!validCount(limits.max_parallel_system) || !validCount(limits.max_parallel_runtime)) {
+    limitError = "系统并发与运行时并发须为非负整数。";
+  } else if (!validCount(limits.communication_reserve ?? "0") || reserve > maxReserve) {
+    limitError = maxReserve === 0
+      ? "并发上限不超过 1 时，通信预留只能填 0。"
+      : `通信预留须为 0 到 ${maxReserve} 的整数。`;
+  }
+
+  const editLimits = (patch: Partial<typeof limits>) => {
+    editing.current = true;
+    setNotice(null);
+    setLimits(current => ({ ...current, ...patch }));
+  };
+
   const saveLimits = async () => {
+    if (!loaded || limitError) return;
     try {
       await api.updateBudget({
-        max_parallel_system: Number(limits.max_parallel_system),
-        max_parallel_runtime: Number(limits.max_parallel_runtime),
+        max_parallel_system: system,
+        max_parallel_runtime: runtime,
+        ...(supportsReserve ? { communication_reserve: reserve } : {}),
         daily_token_budget: limits.daily_token_budget,
       });
       editing.current = false;
@@ -286,33 +302,57 @@ export function Governance() {
         )}
       </section>)}
 
-      {area === "budget" && (<section onChange={() => { editing.current = true; }} className="governance-limits">
-        <h2>并发上限与每日预算</h2>
+      {area === "budget" && (<section className="governance-limits">
+        <div className="governance-panel-head toolbar">
+          <h2>并发上限与每日预算</h2>
+          {supportsReserve && (
+            <button type="button" onClick={() => editLimits({
+              max_parallel_system: "9", max_parallel_runtime: "8", communication_reserve: "2",
+            })}>填入预设 · 6 执行 + 2 通信</button>
+          )}
+        </div>
         <div className="toolbar">
           <label>系统并发
             <input
-              type="number" min={0} value={limits.max_parallel_system}
-              onChange={(e) => setLimits({ ...limits, max_parallel_system: Number(e.target.value) })}
+              type="number" min={0} value={limits.max_parallel_system} disabled={!loaded}
+              onChange={e => editLimits({ max_parallel_system: e.target.value })}
             />
           </label>
           <label>运行时并发
             <input
-              type="number" min={0} value={limits.max_parallel_runtime}
-              onChange={(e) => setLimits({ ...limits, max_parallel_runtime: Number(e.target.value) })}
+              type="number" min={0} value={limits.max_parallel_runtime} disabled={!loaded}
+              onChange={e => editLimits({ max_parallel_runtime: e.target.value })}
             />
           </label>
+          {supportsReserve && (
+            <label>通信预留
+              <input
+                type="number" min={0} max={maxReserve} step={1} value={limits.communication_reserve}
+                aria-describedby="capacity-preview"
+                onChange={e => editLimits({ communication_reserve: e.target.value })}
+              />
+            </label>
+          )}
           <label>每日 Token 预算（留空=不限）
             <input
               type="number"
               min={0}
               step={1000}
+              disabled={!loaded}
               value={limits.daily_token_budget}
-              onChange={(e) => setLimits({ ...limits, daily_token_budget: e.target.value })}
+              onChange={e => editLimits({ daily_token_budget: e.target.value })}
               placeholder="不限"
             />
           </label>
-          <button onClick={saveLimits}>保存</button>
+          <button disabled={!loaded || !!limitError} onClick={saveLimits}>保存</button>
         </div>
+        {(limitError || supportsReserve) && (
+          <p id="capacity-preview" className={limitError ? "error" : "muted"} aria-live="polite">
+            {limitError ?? (reserve === 0
+              ? "通信预留为 0 时，@ 回复与问题板交接采用弹性调度。"
+              : `在各并发上限内为 @ 回复与问题板交接预留 ${reserve} 个槽位。普通工作流每个运行时最多 ${Math.min(system, runtime) - reserve} 个，全系统最多 ${system - reserve} 个。`)}
+          </p>
+        )}
       </section>)}
 
       {area === "sandbox" && (<section className="governance-limits sandbox-status-panel">

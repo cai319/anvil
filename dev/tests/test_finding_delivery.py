@@ -274,3 +274,23 @@ def test_archival_stops_already_queued_work(db):
     db.commit()
     assert mentions.process_due(db, orchestrator=Mock())["suppressed"] == 1
     assert not _runs(db)
+
+
+def test_review_capacity_wait_rechecks_next_tick_without_spending_attempts(db, monkeypatch):
+    from anvil.services import governance, runs
+
+    monkeypatch.setattr(config, "SCHEDULER_INTERVAL", 5)
+    monkeypatch.setattr(config, "MENTION_DELIVERY_DEFER_SECONDS", 300)
+    governance.update_limits(db, max_parallel_system=1)
+    busy = runs.create_run(db, "author", "T1")
+    _return(db)
+    orchestrator = Mock()
+    now = "2026-02-01T00:00:00+00:00"
+    assert mentions.process_due(db, now=now, orchestrator=orchestrator)["deferred"] == 1
+    [row] = _deliveries(db)
+    assert row["attempts"] == 0
+    assert row["next_attempt_at"] == "2026-02-01T00:00:05+00:00"
+    assert runs.set_status(db, busy["id"], "abandoned", from_statuses=("created",))
+    assert mentions.process_due(
+        db, now=row["next_attempt_at"], orchestrator=orchestrator)["woken"] == 1
+    assert orchestrator.pump.call_count == 1

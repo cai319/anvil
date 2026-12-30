@@ -657,3 +657,22 @@ async def test_submit_checks_real_git_diff(client):
     snap = (await client.get(f"{API}/tasks/T-DIFF/config-snapshot", headers=auth_headers())).json()
     assert snap["run_id"] == run["id"]
     assert snap["snapshot"]["projection"]["runtime"]["id"] == "claude-code"
+
+
+async def test_communication_reserve_validated_with_both_limits(client):
+    url = f"{API}/budget"
+    assert (await client.get(url)).json()["communication_reserve"] == 0
+    limits = {"max_parallel_runtime": 8, "max_parallel_system": 9,
+              "communication_reserve": 2}
+    updated = await client.put(url, json=limits, headers=human_headers())
+    assert updated.status_code == 200
+    assert limits.items() <= updated.json().items()
+    for patch in ({"communication_reserve": -1}, {"communication_reserve": True},
+                  {"max_parallel_runtime": 2}, {"max_parallel_system": 2},
+                  {"communication_reserve": 1.9, "max_parallel_system": 12}):
+        assert (await client.put(url, json=patch, headers=human_headers())).status_code == 422
+        assert limits.items() <= (await client.get(url)).json().items()
+    disabled = await client.put(url, json={"max_parallel_system": 0,
+                                           "communication_reserve": 0},
+                                headers=human_headers())
+    assert disabled.status_code == 200 and disabled.json()["max_parallel_system"] == 0
