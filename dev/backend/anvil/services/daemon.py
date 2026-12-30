@@ -138,11 +138,19 @@ class DaemonManager(DeliveryQueueMixin, ContextEngineMixin,
         return active, held
 
     def turn_output_at(self, role: str, run_id: str) -> str | None:
+        return self._live_receipt(role, run_id, inherited=False)
+
+    def background_completion_at(self, role: str, run_id: str) -> str | None:
+        """Late child completion is a continuation signal, not submitted output."""
+        return self._live_receipt(role, run_id, inherited=True)
+
+    def _live_receipt(self, role: str, run_id: str, *, inherited: bool) -> str | None:
         r = self._roles.get(role)
         if r is None or r.current_run_id not in (None, run_id):
             return None
         proc, generation = r.proc, r.proc_generation
-        stamp = r.turn_output.at(run_id, generation)
+        stamp = (r.background_wait.completion_at(run_id, generation) if inherited
+                 else r.turn_output.at(run_id, generation))
         if stamp and proc is not None:
             try:
                 if (proc.poll() is None and self._roles.get(role) is r
@@ -154,22 +162,32 @@ class DaemonManager(DeliveryQueueMixin, ContextEngineMixin,
 
     def waiting_for_background_agents(self, role: str, run_id: str, *,
                                       report: bool = True) -> bool:
+        return self.background_wait_state(role, run_id, report=report) == "waiting"
+
+    def background_wait_state(self, role: str, run_id: str, *,
+                              report: bool = True) -> str:
+        """Expose the distinction between absent, expired and uncertain evidence."""
         r = self._roles.get(role)
-        if not r or not run_id or r.current_run_id not in (None, run_id):
-            return False
-        proc = r.proc
-        state = r.background_wait.watchdog_state(run_id, r.proc_generation)
+        if not r or not run_id:
+            return "unconfirmed"
+        if r.current_run_id not in (None, run_id):
+            return "owner_changed"
+        proc, generation = r.proc, r.proc_generation
+        state = r.background_wait.watchdog_state(run_id, generation)
         if state == "waiting":
             try:
                 if not proc or proc.poll() is not None:
                     state = "process_exited"
-                elif r.proc is not proc or r.current_run_id not in (None, run_id):
+                elif (self._roles.get(role) is not r or r.proc is not proc
+                      or r.proc_generation != generation):
+                    state = "process_replaced"
+                elif r.current_run_id not in (None, run_id):
                     state = "owner_changed"
             except OSError:
                 state = "probe_unknown"
         if report:
             r.background_wait.report(role, run_id, state)
-        return state == "waiting"
+        return state
 
     def _role(self, role: str) -> _Role:
         with self._guard:

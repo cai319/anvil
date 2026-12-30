@@ -719,7 +719,8 @@ def _self_heal_step_run_bindings(conn: sqlite3.Connection, *, budget: int,
             result["ops_created"] += int(ops_is_new)
             continue
         changed = step_recovery.requeue_step(
-            conn, wid, step_id, cause=step_recovery.ORPHANED_RUN, now=now)
+            conn, wid, step_id, cause=step_recovery.ORPHANED_RUN, now=now,
+            expected_run_id=row["run_id"])
         if changed:
             _self_heal_audit(
                 conn, action="step_run_binding", outcome="repaired",
@@ -729,9 +730,10 @@ def _self_heal_step_run_bindings(conn: sqlite3.Connection, *, budget: int,
             result["repaired"] += 1
             continue
         current = conn.execute(
-            "SELECT status FROM workflow_steps WHERE workflow_id=? AND step_id=?",
+            "SELECT status,run_id FROM workflow_steps WHERE workflow_id=? AND step_id=?",
             (wid, step_id)).fetchone()
-        if current is None or current["status"] != "running":
+        if (current is None or current["status"] != "running"
+                or current["run_id"] != row["run_id"]):
             continue
         _self_heal_audit(
             conn, action="step_run_binding", outcome="failed",

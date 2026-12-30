@@ -361,6 +361,18 @@ CREATE TABLE IF NOT EXISTS runs (
     ended_at          TEXT
 );
 
+-- One current watchdog receipt per run. History lives in audit/events.
+CREATE TABLE IF NOT EXISTS step_wake_requests (
+    run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+    workflow_id TEXT NOT NULL,
+    step_id TEXT NOT NULL,
+    wake_id TEXT NOT NULL,
+    issued_at TEXT NOT NULL,
+    nudge_no INTEGER NOT NULL,
+    outcome TEXT NOT NULL,
+    failures INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS run_cleanup_pending (
     run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
     reader TEXT NOT NULL,

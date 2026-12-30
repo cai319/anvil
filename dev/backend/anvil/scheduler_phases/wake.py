@@ -14,11 +14,11 @@ from ..services import dispatch as dispatch_service
 from ..services import knowledge_completion
 from ..services import runs as runs_service
 from ..services import slice_decisions
-from ..services import step_recovery
+from ..services import leases, step_recovery, step_runtime
 from ..services import tasks as tasks_service
 from ..services import wake as wake_service
 from ..services import workflow as workflow_service
-from ..util import now_iso
+from ..util import ConflictError, now_iso
 
 logger = logging.getLogger("anvil.scheduler")
 
@@ -158,6 +158,28 @@ class WakePhases:
                 f"step {req['step_id']} is {step['status'] if step else 'missing'}")
             conn.commit()
             return
+        if req.get("reason") == step_runtime.COMPLETION_REASON:
+            # Unlike a delegation, a native receipt belongs to one run only.
+            rid = step.get("run_id")
+            valid = (step["status"] == "running" and rid
+                     and step.get("role_slug") == req["role_slug"]
+                     and wf["task_id"] == req["task_id"]
+                     and step_runtime.completion_key(rid) == req["idempotency_key"]
+                     and conn.execute(
+                         "SELECT 1 FROM runs WHERE id=? AND status='suspended' "
+                         "AND suspend_kind='idle' AND workflow_id=? AND step_id=? "
+                         "AND task_id=? AND role_slug=?",
+                         (rid, req["workflow_id"], req["step_id"],
+                          req["task_id"], req["role_slug"])).fetchone())
+            if valid:
+                try:
+                    leases.assert_step(conn, step, rid)
+                except ConflictError:
+                    valid = False
+            if not valid:
+                self._wake_mark(conn, req, "skipped", "native completion superseded")
+                conn.commit()
+                return
         # 该 slice 有 pending 决策：不唤醒、不重启；human 答复后由 mention 端点驱动。
         # 结果 note 仍要留在 run 上，答复后随 resume 一起送到发布者，不能丢。
         if slice_decisions.pending_for_slice(
@@ -198,9 +220,14 @@ class WakePhases:
                 "created", "projecting", "running", "suspended"):
             # 步骤 running 但 run 丢失/终态：与 nudge 的恢复路径一致，释放 lease
             # 后重置 pending，重新启动。
-            step_recovery.requeue_step(
+            changed = step_recovery.requeue_step(
                 conn, req["workflow_id"], req["step_id"],
-                cause=step_recovery.ORPHANED_RUN)
+                cause=step_recovery.ORPHANED_RUN,
+                expected_run_id=str(step.get("run_id") or ""))
+            if not changed:
+                self._wake_mark(conn, req, "skipped", "step changed or cleanup pending")
+                conn.commit()
+                return
             self._wake_mark(conn, req, "done", "step reset to pending")
             conn.commit()
             self._advance_workflows(conn)

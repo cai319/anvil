@@ -14,6 +14,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from queue import SimpleQueue
 from typing import TYPE_CHECKING
 
 from .. import config
@@ -296,7 +297,7 @@ def rebase_role_session_after_stall(
 def clear_session(conn, role: str, note: str = "session reset",
                   task_key_value=_ALL_SLOTS, all_slices: bool = False,
                   task_id: str | None = None, slice_id: str | None = None,
-                  stage: str | None = None) -> None:
+                  stage: str | None = None, *, commit: bool = True) -> None:
     """清空角色会话槽；下一次唤醒新建会话（不 --resume）。
 
     task_key_value 默认清空该角色的**所有任务槽**；传入具体 key 时只清对应
@@ -396,7 +397,8 @@ def clear_session(conn, role: str, note: str = "session reset",
                 "UPDATE role_sessions SET last_error=?, updated_at=? WHERE role_slug=?",
                 (note, now_iso(), role),
             )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 @dataclass
@@ -573,6 +575,7 @@ class _Role:
     active_subagents: dict[str, dict] = field(default_factory=dict)
     turn_output: TurnOutput = field(default_factory=TurnOutput)
     background_wait: BackgroundWait = field(default_factory=BackgroundWait)
+    pending_context_resets: SimpleQueue = field(default_factory=SimpleQueue)
     # #454 进程内存观测与计划内回收计数（仅 manager 存活期间保留；审计落库）。
     rss_bytes: int = 0
     rss_mib: float = 0.0

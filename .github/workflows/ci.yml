@@ -63,7 +63,11 @@ jobs:
             tests/test_perf_soak_gate.py \
             tests/test_regression_coverage_audit.py
       - name: Historical bug to regression coverage audit
-        run: python dev/scripts/check_regression_coverage.py --check
+        env:
+          REGRESSION_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python dev/scripts/check_regression_coverage.py --check
+          dev/scripts/test.sh -q tests/test_workflow_regression_gate.py
       - name: Flaky quarantine governance
         run: python dev/scripts/flaky_governance.py --check
       - name: Test shard partition check
@@ -113,7 +117,11 @@ jobs:
           pip install -r dev/backend/requirements-ci.txt
           pip install -e dev/agentcli
       - name: Backend tests (deterministic shard)
-        run: python dev/scripts/test_shard.py --shards 4 --shard ${{ matrix.shard }} -- -q
+        env:
+          ANVIL_PERF: "1"
+        run: >-
+          python dev/scripts/test_shard.py --shards 4 --shard ${{ matrix.shard }} --
+          -q -p scripts.workflow_regressions --workflow-shard ${{ matrix.shard }}/4
 
   frontend:
     name: Frontend build

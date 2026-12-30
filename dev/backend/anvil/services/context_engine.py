@@ -7,6 +7,7 @@ import traceback
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from queue import Empty
 
 from .. import config
 from ..db import open_conn
@@ -338,6 +339,37 @@ class ContextEngineMixin:
         finally:
             conn.close()
 
+    @staticmethod
+    def _invalidate_slot_locked(r: _Role) -> None:
+        r.session_id = None
+        r.cic_pending = True
+        r.context_tokens = 0
+        r.payload_chars = 0
+        r.loaded_spec = None
+
+    def invalidate_slice_memory(self, role: str, key: str) -> None:
+        """Never wait on a role lock while the retry owns SQLite's writer lock."""
+        r = self._roles.get(role)
+        if r is None or r.context_key != key:
+            return
+        r.pending_context_resets.put((key, r.proc_generation, r.session_id))
+        if r.lock.acquire(blocking=False):
+            try:
+                self._apply_context_resets(r)
+            finally:
+                r.lock.release()
+
+    def _apply_context_resets(self, r: _Role) -> None:
+        # Drain before the next slot write or delivery. A delayed invalidation
+        # must not wipe a different session or a replacement process.
+        while True:
+            try:
+                reset = r.pending_context_resets.get_nowait()
+            except Empty:
+                return
+            if reset == (r.context_key, r.proc_generation, r.session_id):
+                self._invalidate_slot_locked(r)
+
     def mark_needs_fresh_context(self, role: str, note: str = "fresh context required",
                                  task_id=_ALL_SLOTS,
                                  slice_key: str | None = None,
@@ -372,11 +404,7 @@ class ContextEngineMixin:
                 else:
                     active = r.context_key == key
             if active:
-                r.session_id = None
-                r.cic_pending = True
-                r.context_tokens = 0
-                r.payload_chars = 0
-                r.loaded_spec = None
+                self._invalidate_slot_locked(r)
                 r.context_key = None if task_id is _ALL_SLOTS else r.context_key
         conn = open_conn(self.db_path)
         stage_scoped = (stage is not None and task_id is not _ALL_SLOTS
@@ -410,6 +438,7 @@ class ContextEngineMixin:
 
     def _slot_persist(self, r: _Role, status: str = "idle", conn=None) -> None:
         """把当前加载槽的内存状态写回 DB；没有加载槽时安全返回。"""
+        self._apply_context_resets(r)
         if not r.context_key:
             return
         own = conn is None
@@ -1085,6 +1114,7 @@ class ContextEngineMixin:
                 return
             run_id = r.current_run_id
             task_id = r.current_task_id
+            wake_id, acted = r.turn_output.wake_receipt(run_id, r.proc_generation)
         conn = open_conn(self.db_path)
         try:
             r.last_active = time.time()
@@ -1094,6 +1124,10 @@ class ContextEngineMixin:
             # 一轮结束仍未 submit → run 进入 suspended（等待下一条消息）
             reminder_row = None
             if run_id:
+                if wake_id:
+                    from . import wake_accounting
+                    wake_accounting.settle(
+                        conn, run_id, wake_id, wake_accounting.classify(ev, acted=acted))
                 self._finish_subagents(conn, r, run_id)
                 reminder_row = conn.execute(
                     "SELECT was_alive FROM reminder_wakes WHERE run_id=?",

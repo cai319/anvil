@@ -181,6 +181,7 @@ def transition_step(
     step_id: str,
     status: str,
     *,
+    expected_run_id: str | None = None,
     from_statuses: Iterable[str] | None = None,
     status_exclude: Iterable[str] | None = None,
     allow_any_status: bool = False,
@@ -204,6 +205,10 @@ def transition_step(
         status=target, fields=fields,
         expressions=_with_ever_done(target, expressions),
         forbidden=_FORBIDDEN_STEP_COLUMNS, now=now, touch_updated_at=True)
+    if expected_run_id is not None:
+        # Empty string explicitly fences a previously unbound step.
+        clause += " AND COALESCE(run_id,'')=?"
+        params.append(expected_run_id)
     if not _ensure_canonical_slice(conn, workflow_id, [step_id]):
         exists = conn.execute(
             "SELECT 1 FROM workflow_steps WHERE workflow_id=? AND step_id=?",
@@ -416,7 +421,7 @@ def reconcile_slice_lifecycle(conn: sqlite3.Connection,
 
 def record_step_nudge(conn: sqlite3.Connection, workflow_id: str, step_id: str,
                       *, now: str | None = None) -> int:
-    """Watchdog nudge counter, written only after a wake was actually pumped."""
+    """Reserve one watchdog unit before pump. See wake_accounting.settle."""
     stamp = now or now_iso()
     return update_step_fields(
         conn, workflow_id, step_id,

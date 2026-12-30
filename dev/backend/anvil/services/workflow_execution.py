@@ -15,7 +15,7 @@ from .failure_taxonomy import PROVIDER_LIMIT_FAILURE_CLASSES
 from . import failure_taxonomy
 from . import (
     attempt_cleanup, context_window_policy, dispatch_plan, durable_recovery, leases, ledger,
-    readiness, reviews, slice_decisions, step_recovery, step_wake_budget,
+    readiness, reviews, slice_decisions, step_recovery, step_runtime, step_wake_budget,
     workflow_state,
 )
 from .workflow_common import (
@@ -149,6 +149,7 @@ def step_prompt(workflow: dict, step: dict, task: dict | None) -> str:
             f"上次失败原因：{failure_reason}\n"
             "先确认该原因是否已消除；环境/进程类问题可直接继续，"
             "任务本身的问题请在 comment 中说明并调整方案。\n")
+    recovery_block += step_runtime.recovery_hint(failure_reason)
     # #368: a technical failure clears the Slice Native Session; the retry CIC
     # carries a bounded structured note of the failed attempt instead of a
     # resumed conversation.
@@ -1630,6 +1631,7 @@ def _retry_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
         # preflight/remediation/card mutation.
         from . import retry_gate
         retry_gate.validate_retry_target(conn, wid, step_id)
+        attempt_cleanup.require_stopped(conn, step.get("run_id"))
         pending_scheduled = (
             step["status"] == "pending"
             and (bool(step.get("next_retry_at"))
@@ -1739,6 +1741,9 @@ def check_step_run_restart(conn: sqlite3.Connection, wid: str, step_id: str,
     step = next((s for s in wf.get("steps") or [] if s["step_id"] == step_id), None)
     if step is None:
         raise ConflictError(f"step not found: {step_id}")
+    attempt_cleanup.require_stopped(conn, run_id)
+    if step.get("run_id") != run_id:
+        attempt_cleanup.require_stopped(conn, step.get("run_id"))
     status = step["status"]
     if status == "running":
         if str(step.get("run_id") or "") != str(run_id):
@@ -1781,8 +1786,9 @@ def rebind_run_to_step(conn: sqlite3.Connection, wid: str, step_id: str,
         meta={"task_id": wf["task_id"], "workflow_id": wid, "step_id": step_id},
         commit=False)
     now = now_iso()
-    workflow_state.transition_step(
+    rebound = workflow_state.transition_step(
         conn, wid, step_id, "running",
+        expected_run_id=str(step.get("run_id") or ""),
         from_statuses=("failed", "rejected", "pending"),
         fields={"run_id": run_id, "started_at": now, "ended_at": None,
                 "next_retry_at": None, "recovery_count": 0, "nudge_count": 0,
@@ -1791,6 +1797,9 @@ def rebind_run_to_step(conn: sqlite3.Connection, wid: str, step_id: str,
         expressions=(("rework_count=CASE WHEN kind='decision' THEN 0 "
                       "ELSE rework_count END", ()),),
         now=now)
+    if not rebound:
+        conn.rollback()
+        raise ConflictError(f"step {step_id} changed during restart")
     ledger.emit(
         conn, "step.run_rebound", task_id=wf["task_id"], workflow_id=wid,
         execution_no=wf.get("execution_no"), step_id=step_id, run_id=run_id,
@@ -1896,42 +1905,6 @@ def _technical_failure_note(conn: sqlite3.Connection, step: dict,
         error_tail=error_tail, files=files, attempted_fixes=attempted)
 
 
-def _clear_technical_failure_session(conn: sqlite3.Connection, wf: dict,
-                                     step: dict, note: str, *,
-                                     daemon=None) -> None:
-    """Drop the failed Slice Native Session before the retry Run (#368).
-
-    Clears both the in-memory daemon slot (so a live process cannot ``--resume``)
-    and the persisted ``role_task_sessions`` row (so the next spawn starts cold
-    even after a backend restart). Only the failed ``(slice, stage)`` slot is
-    touched; other stages/slices keep their own sessions.
-    """
-    from . import daemon as daemon_service
-    from . import daemon_common
-
-    role = step["role_slug"]
-    task_id = wf["task_id"]
-    slice_id = str(step.get("step_id") or "") or None
-    stage = step.get("stage")
-    mgr = daemon
-    if mgr is None:
-        try:
-            mgr = daemon_service.get_manager()
-        except Exception:  # noqa: BLE001 —— 无 manager 时仍清持久槽
-            mgr = None
-    if mgr is not None:
-        try:
-            mgr.mark_needs_fresh_context(
-                role, note, task_id=task_id, slice_id=slice_id, stage=stage)
-        except Exception:  # noqa: BLE001 —— 内存清理失败不阻断 DB 清理
-            pass
-    key = daemon_common.context_key(
-        task_id, step.get("cycle_key"), stage=stage, slice_id=slice_id)
-    daemon_common.clear_session(
-        conn, role, note, task_key_value=key, task_id=task_id,
-        slice_id=slice_id, stage=stage)
-
-
 def _escalate_step_failure_card(conn: sqlite3.Connection, wf: dict,
                                 step: dict, wid: str, step_id: str,
                                 fc: str, reason: str, now: str) -> None:
@@ -1982,7 +1955,7 @@ def _emit_provider_paused_comment(conn: sqlite3.Connection, wf: dict,
 def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
               category: str = "agent_error",
               failure_class: str | None = None, *,
-              daemon=None) -> None:
+              daemon=None, expected_run_id: str | None = None) -> None:
     """run 失败/失联：先指数退避自动重试，不 @human；预算耗尽才判失败并留非阻塞通知。
 
     业界实践（Kubernetes restart backoff / Temporal activity retry / GitHub Actions
@@ -2001,6 +1974,9 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
         return
     step = next((s for s in wf["steps"] if s["step_id"] == step_id), None)
     if step is None or step["status"] != "running":
+        return
+    bound_run = str(step.get("run_id") or "")
+    if expected_run_id is not None and bound_run != expected_run_id:
         return
     now = now_iso()
     run_row = _run_row_for_step(conn, step)
@@ -2055,8 +2031,7 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
                       failure_message=reason, daemon=daemon)
     # A terminal run fences API calls, but cannot fence external file writes.
     # Recheck after teardown and before any automatic recovery path.
-    if (retryable and fc in ("step_stalled", "platform_timeout", "lease_expired")
-            and attempt_cleanup.unresolved(conn, step.get("run_id"))):
+    if retryable and attempt_cleanup.unresolved(conn, bound_run):
         reason = f"后台任务未确认结束，已阻止自动重派。请核查旧执行及工作区完整性。原因为 {fc}。{reason}"
         fc = category = attempt_cleanup.UNCONFIRMED
         retryable = False
@@ -2121,13 +2096,13 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
             next_retry_at=next_at, failure_note=failure_note)
         retried = step_recovery.requeue_step(
             conn, wid, step_id, cause=step_recovery.AUTO_RETRY,
-            retry=schedule, now=now)
+            retry=schedule, now=now, expected_run_id=bound_run)
         if not retried:
             # 步骤已被提交/决策抢先推进：保留旧 run 收尾，但不再改写新状态。
             conn.commit()
             return
         if failure_note:
-            _clear_technical_failure_session(
+            durable_recovery.clear_slice_session(
                 conn, wf, step, failure_note, daemon=daemon)
         _step_activity(conn, wf["task_id"], step["role_slug"], step, "retrying", reason,
                        extra={"failure_reason": fc, "attempt": recovery,
@@ -2143,6 +2118,7 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
         return
     failed = workflow_state.transition_step(
         conn, wid, step_id, "failed", from_statuses=("running",),
+        expected_run_id=bound_run,
         fields={"summary": reason, "failure_reason": fc,
                 "recovery_count": recovery, "next_retry_at": None,
                 "lease_id": None, "fence_token": 0, "ended_at": now,
@@ -2164,7 +2140,8 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
     # and may lack the workflow/step ids needed by "resume and retry"). One
     # non-blocking inbox card carries the workflow/step ids and failure class so
     # the human can resume the runtime and retry this exact step.
-    if fc in ("step_stalled", attempt_cleanup.UNCONFIRMED) or fc in PROVIDER_LIMIT_FAILURE_CLASSES:
+    if (fc in ("step_stalled", attempt_cleanup.UNCONFIRMED, "wake_delivery_exhausted")
+            or fc in PROVIDER_LIMIT_FAILURE_CLASSES):
         _escalate_step_failure_card(
             conn, wf, step, wid, step_id, fc, reason, now)
     # #370: the step's total wake budget is exhausted — escalate exactly once
@@ -2198,11 +2175,9 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
     else:
         failure_body = (
             f"工作流步骤「{step['title']}」（{step['role_slug']}）"
-            f"自动恢复 {recovery - 1} 次后仍失败：{reason}（{fc}）。"
+            f"自动恢复 {base_recovery} 次后仍失败：{reason}（{fc}）。"
             "已保留现场，可在任务详情重试该步骤。")
-        prior_recoveries = recovery - 1
         if fc == attempt_cleanup.UNCONFIRMED:
-            prior_recoveries = base_recovery
             failure_body = f"工作流步骤「{step['title']}」已停止。{reason}"
         ledger.emit_activity(
             conn, task_id=wf["task_id"],
@@ -2211,7 +2186,7 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
             payload=jdumps({"body": failure_body,
                      "event": "step_failed", "workflow_id": wid, "step_id": step_id,
                      "failure_class": fc,
-                     "auto_recovered": prior_recoveries}),
+                     "auto_recovered": base_recovery}),
             now=now)
     # 最终失败：关闭该 step 的 open 委派，避免自动恢复/后续评审被永久阻塞。
     close_step_delegations(conn, wid, step_id, reason="step_failed")

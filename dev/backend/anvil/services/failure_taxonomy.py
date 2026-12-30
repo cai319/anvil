@@ -187,10 +187,18 @@ def runtime_provider_failure(event: dict) -> str | None:
     return provider_limit_failure(structured_evidence=event)
 
 
+_STREAM_DECODE_ERROR = re.compile(
+    r"API Error:\s*Stream error:\s*error decoding response body", re.IGNORECASE)
+
+
 def network_outage_failure(log_tail: str | None,
                            structured_evidence: Any = None) -> str | None:
     """Return ``network_outage`` when run evidence shows DNS/socket failure."""
     evidence = _evidence_text(log_tail, structured_evidence)
+    # Do not classify a quoted example or a failure earlier in a successful turn.
+    tail = evidence.rstrip().rsplit("\n", 1)[-1].strip()
+    if _STREAM_DECODE_ERROR.fullmatch(tail):
+        return FAILURE_NETWORK_OUTAGE
     if any(pattern.search(evidence) for pattern in _OUTAGE_PATTERNS):
         return FAILURE_NETWORK_OUTAGE
     return None
