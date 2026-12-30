@@ -8,7 +8,7 @@ import json
 import logging
 
 from ... import services
-from ...util import ConflictError
+from ...util import ConflictError, now_iso
 from .. import access_control as access
 from .. import interrupt_policy, mention_intent, slice_decisions
 from . import inputs
@@ -581,56 +581,18 @@ def mention_task(conn, principal: Principal | None, tid: str, body, *,
         "answers": answers,
         "free_text": free_text,
     }
-    try:
-        if thread_reply:
-            sent = services.mentions.reply(
-                conn, activity_id=int(thread_parent["id"]),
-                sender=(principal.role if principal else None) or "human", body=message,
-                mentions=recipients, intent_flags=intent_flags)
-        else:
-            sent = services.mentions.send(
-                conn, task_id=tid, sender=(principal.role if principal else None) or "human", body=message,
-                mentions=recipients, thread_id=data.get("thread_id"),
-                intent_flags=intent_flags)
-    except ValueError as exc:
-        raise BadRequest(str(exc))
-    result = sent["task"]
-    activity_id = sent["activity_id"]
-    # One delivery per recipient; a recipient is marked woken only when this
-    # request actually woke it.  Everything else stays pending for the
-    # scheduler outbox.
-    delivery_ids = {
-        row["role_slug"]: row["id"] for row in conn.execute(
-            "SELECT id, role_slug FROM mention_deliveries WHERE activity_id=?",
-            (activity_id,)).fetchall()}
-    woken: set[str] = set()
-    # 澄清轮次与问题批次由 tasks.mention 在同一个事务内记录（#348），这里
-    # 不再重复调用，避免 malformed 诊断重复写入。
-    # workflow/system 是系统伪发送者，不是真实角色；即使历史数据里有同名 role 行，
-    # 也不允许通过 @ 唤醒它。
-    pseudo_targets = {"workflow", "system"}
-    role_recipients = [r for r in recipients if r != "human"]
-    # v1.86.1: a reply settles exactly one request. With an explicit request id
-    # that request is settled even if siblings are open; without one, only a
-    # unique open request is settled — ambiguity leaves every request open and
-    # is audited instead of silently answering the wrong one.
-    settled = None
-    if request_id is not None:
-        settled = services.mentions.request_row(conn, request_id)
-    elif (not multi and answered is None and not decision
-          and not decision_id):
+    # Resolve legacy replies before inserting the new message. A rejected
+    # reply must never be visible to the outbox as a generic mention.
+    settled = request_row
+    ambiguous = []
+    if (settled is None and not multi and answered is None
+            and not decision and not decision_id):
         candidates = services.mentions.open_requests(
             conn, task_id=tid, recipient=sender, author=target)
         if len(candidates) == 1:
             settled = candidates[0]
         elif len(candidates) > 1:
-            services.ledger.emit_audit(
-                conn, role_slug=sender, task_id=tid,
-                action="mention.reply.ambiguous",
-                payload={"activity_id": activity_id,
-                         "open_requests": [row["id"] for row in candidates],
-                         "note": "no request_id; requests left open"})
-            conn.commit()
+            ambiguous = [row["id"] for row in candidates]
     request_author = None
     if settled is not None:
         parent = conn.execute(
@@ -638,6 +600,7 @@ def mention_task(conn, principal: Principal | None, tid: str, body, *,
             (int(settled["activity_id"]),)).fetchone()
         request_author = (str(parent["role_slug"] or "human")
                           if parent is not None else None)
+    route = None
     routed_recipient = None
     handled_in = None
     if (settled is not None and request_author not in
@@ -666,12 +629,12 @@ def mention_task(conn, principal: Principal | None, tid: str, body, *,
                 reply_scope=scope, source_address=source_address,
                 target_address=address, message=prompt,
                 reply_to=str(settled["activity_id"]), sender=sender,
-                allow_temporary=True)
+                allow_temporary=True, commit=False)
         except services.replies.ReplyError as exc:
             services.ledger.emit_audit(
                 conn, role_slug=sender, task_id=tid,
                 action="mention.reply.blocked",
-                payload={"activity_id": activity_id,
+                payload={"request_activity_id": settled["activity_id"],
                          "request_id": settled["id"], "error": str(exc)})
             conn.commit()
             status = int(getattr(exc, "status_code", 409))
@@ -680,10 +643,77 @@ def mention_task(conn, principal: Principal | None, tid: str, body, *,
             raise cls(str(exc)) from exc
         handled_in = route.get("handled_in_context_address")
         routed_recipient = request_author
-        delivery_id = delivery_ids.get(request_author)
-        if delivery_id is not None:
-            services.mentions.mark(conn, delivery_id, "woken", by="api")
-            woken.add(request_author)
+
+    # Admission has not committed the new run or its wake note. Bind the
+    # activity to its request and commit everything before any external pump.
+    with conn:
+        try:
+            if thread_reply:
+                sent = services.mentions.reply(
+                    conn, activity_id=int(thread_parent["id"]),
+                    sender=sender, body=message,
+                    mentions=recipients, intent_flags=intent_flags, commit=False)
+            else:
+                sent = services.mentions.send(
+                    conn, task_id=tid, sender=sender, body=message,
+                    mentions=recipients, thread_id=data.get("thread_id"),
+                    intent_flags=intent_flags, commit=False)
+        except ValueError as exc:
+            raise BadRequest(str(exc))
+        result = sent["task"]
+        activity_id = sent["activity_id"]
+        # One delivery per recipient; a recipient is marked woken only when this
+        # request actually woke it.  Everything else stays pending for the
+        # scheduler outbox.
+        delivery_ids = {
+            row["role_slug"]: row["id"] for row in conn.execute(
+                "SELECT id, role_slug FROM mention_deliveries WHERE activity_id=?",
+                (activity_id,)).fetchall()}
+        leases = {}
+        stamp = now_iso()
+        for recipient, delivery_id in delivery_ids.items():
+            if recipient not in ("human", "system", "workflow", routed_recipient):
+                lease = services.mentions.claim_wake(conn, delivery_id, stamp)
+                if lease:
+                    leases[recipient] = lease
+        if ambiguous:
+            services.ledger.emit_audit(
+                conn, role_slug=sender, task_id=tid,
+                action="mention.reply.ambiguous",
+                payload={"activity_id": activity_id, "open_requests": ambiguous,
+                         "note": "no request_id; requests left open"})
+        if routed_recipient is not None:
+            run = route.get("run")
+            if (runtime.orchestrator is not None and run and not route.get("queued")
+                    and run.get("status") == "suspended"):
+                from .. import step_less_admission
+
+                if not step_less_admission.reserve_resume(conn, run):
+                    raise Conflict("reply target changed during admission")
+            services.mentions.mark(
+                conn, delivery_ids[routed_recipient], "woken", by="api")
+        if settled is not None:
+            # Record which request this message answered on the reply itself.
+            reply_row = conn.execute(
+                "SELECT payload_json FROM activities WHERE id=?",
+                (activity_id,)).fetchone()
+            if reply_row is not None:
+                try:
+                    reply_payload = json.loads(reply_row["payload_json"] or "{}")
+                except (TypeError, ValueError):
+                    reply_payload = {}
+                reply_payload["request_id"] = str(settled["id"])
+                conn.execute(
+                    "UPDATE activities SET payload_json=? WHERE id=?",
+                    (json.dumps(reply_payload, ensure_ascii=False), activity_id))
+            answered_request = services.mentions.settle_request(
+                conn, str(settled["id"]), by=sender,
+                reply_activity_id=activity_id,
+                handled_in=handled_in or {"task_id": tid})
+            if answered_request is None:
+                raise Conflict("reply request is already settled")
+
+    if route is not None:
         orchestrator = runtime.orchestrator
         run = route.get("run")
         if orchestrator is not None and run and not route.get("queued"):
@@ -693,25 +723,13 @@ def mention_task(conn, principal: Principal | None, tid: str, body, *,
                 orchestrator.pump(runtime.db_path or "", run["id"], event, {})
             except Exception:  # noqa: BLE001 —— 回复已落库，pump 失败由调度重试
                 logger.exception("reply run pump failed run=%s", run["id"])
-    if settled is not None:
-        # Record which request this message answered on the reply itself.
-        reply_row = conn.execute(
-            "SELECT payload_json FROM activities WHERE id=?",
-            (activity_id,)).fetchone()
-        if reply_row is not None:
-            try:
-                reply_payload = json.loads(reply_row["payload_json"] or "{}")
-            except (TypeError, ValueError):
-                reply_payload = {}
-            reply_payload["request_id"] = str(settled["id"])
-            conn.execute(
-                "UPDATE activities SET payload_json=? WHERE id=?",
-                (json.dumps(reply_payload, ensure_ascii=False), activity_id))
-        services.mentions.settle_request(
-            conn, str(settled["id"]), by=sender,
-            reply_activity_id=activity_id,
-            handled_in=handled_in or {"task_id": tid})
-        conn.commit()
+    woken: set[str] = set()
+    # 澄清轮次与问题批次由 tasks.mention 在同一个事务内记录（#348），这里
+    # 不再重复调用，避免 malformed 诊断重复写入。
+    # workflow/system 是系统伪发送者，不是真实角色；即使历史数据里有同名 role 行，
+    # 也不允许通过 @ 唤醒它。
+    pseudo_targets = {"workflow", "system"}
+    role_recipients = [r for r in recipients if r in leases]
     if role_recipients:
         wf = services.workflow.get_for_task(conn, tid)
         # 唤醒范围不只 task_assignees：单负责人 assignee、workflow 步骤角色、
@@ -727,8 +745,6 @@ def mention_task(conn, principal: Principal | None, tid: str, body, *,
                          if s.get("role_slug"))
         sender = (principal.role if principal else None) or "human"
         for recipient in role_recipients:
-            if recipient == routed_recipient:
-                continue  # the request-bound reply run already handles it
             target_role = services.roles.get(conn, recipient)
             is_planner = (
                 recipient == services.roles.ONBOARDING_SLUG
@@ -798,13 +814,12 @@ def mention_task(conn, principal: Principal | None, tid: str, body, *,
         _wake_answered_decision(conn, runtime, answered, message)
         woken.update(recipient for recipient in recipients
                      if recipient != "human")
-    if woken:
-        for recipient in woken:
-            delivery_id = delivery_ids.get(recipient)
-            if delivery_id is None:
-                continue
-            services.mentions.mark(conn, delivery_id, "woken", by="api")
-        conn.commit()
+    with conn:
+        for recipient, lease in leases.items():
+            delivery_id = delivery_ids[recipient]
+            if (services.mentions.release_wake(conn, delivery_id, lease)
+                    and recipient in woken):
+                services.mentions.mark(conn, delivery_id, "woken", by="api")
     for recipient in recipients:
         runtime.publish(
             conn, {"id": tid, "kind": "mention", "target": recipient})

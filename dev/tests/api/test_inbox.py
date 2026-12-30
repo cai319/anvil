@@ -436,18 +436,57 @@ async def test_inbox_mention_reply_cutoff_is_per_sender(client, seeded):
     assert len(mens) == 1 and "QA 后问" in mens[0]["title"]
 
 
-async def test_inbox_mention_clears_when_human_replies_to_sender(client, seeded):
-    await client.post("/api/v1/tasks", json=task_payload(id="T-REPLY"), headers=auth_headers())
-    await client.post("/api/v1/tasks/T-REPLY/mention",
-                      json={"target": "human", "message": "请确认是否继续",
-                            "need_reply": True, "interrupt_hints": {"irreversible": True}},
-                      headers=auth_headers("pm"))
+async def _ask_human_for_confirmation(client, *, assigned):
+    task = task_payload(id="T-REPLY", **({"assignee": "pm"} if assigned else {}))
+    created = await client.post(f"{API}/tasks", json=task, headers=auth_headers())
+    assert created.status_code == 201, created.text
+    asked = await client.post(
+        f"{API}/tasks/T-REPLY/mention",
+        json={"target": "human", "message": "请确认是否继续",
+              "need_reply": True, "interrupt_hints": {"irreversible": True}},
+        headers=auth_headers("pm"))
+    assert asked.status_code == 200, asked.text
     assert any(i["kind"] == "mention" for i in (await _inbox(client))["items"])
-    # 自然人回复该角色（而不是评论）也应视为已响应。
-    await client.post("/api/v1/tasks/T-REPLY/mention",
-                      json={"target": "pm", "message": "已确认，继续"},
-                      headers=human_headers())
+
+
+async def test_inbox_mention_clears_when_human_replies_to_sender(client, seeded):
+    await _ask_human_for_confirmation(client, assigned=True)
+    reply = await client.post(
+        f"{API}/tasks/T-REPLY/mention",
+        json={"target": "pm", "message": "已确认，继续"}, headers=human_headers())
+    assert reply.status_code == 200, reply.text
     assert all(i["kind"] != "mention" for i in (await _inbox(client))["items"])
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_rejected_human_reply_preserves_request_in_inbox(
+        client, seeded, app, explicit):
+    # A role can ask a question without being authorized for a task reply run.
+    # The legacy path used to return 403 after saving a reply that hid the ask.
+    await _ask_human_for_confirmation(client, assigned=False)
+    conn = open_conn(app.state.db_path)
+    try:
+        request = conn.execute(
+            "SELECT id FROM mention_deliveries WHERE task_id='T-REPLY' "
+            "AND role_slug='human' AND reply_required=1").fetchone()
+        body = {"target": "pm", "message": "已确认，继续"}
+        if explicit:
+            body["request_id"] = request["id"]
+        reply = await client.post(
+            f"{API}/tasks/T-REPLY/mention", json=body, headers=human_headers())
+        assert reply.status_code == 403, reply.text
+        assert any(i["kind"] == "mention" for i in (await _inbox(client))["items"])
+        assert conn.execute(
+            "SELECT state FROM mention_deliveries WHERE id=?",
+            (request["id"],)).fetchone()["state"] == "pending"
+        assert not conn.execute(
+            "SELECT 1 FROM activities WHERE task_id='T-REPLY' AND kind='mention' "
+            "AND role_slug='human'").fetchone()
+        assert not conn.execute(
+            "SELECT 1 FROM mention_deliveries WHERE task_id='T-REPLY' "
+            "AND role_slug='pm'").fetchone()
+    finally:
+        conn.close()
 
 
 async def test_human_mention_to_other_role_does_not_clear_pending(client, seeded):

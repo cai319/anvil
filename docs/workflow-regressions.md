@@ -10,14 +10,15 @@
 python dev/scripts/workflow_regressions.py
 ```
 
-第一份清单 [historical_regression_map.json](../dev/contracts/historical_regression_map.json) 沿用已有 49 条历史记录中的后端测试，包含重启、配额、等待人工、证据有效性、任务终止、异步投递和故障注入等场景。前端引用仍由原来的前端与验收 CI 执行。第二份清单 [workflow_regressions.json](../dev/contracts/workflow_regressions.json) 记录本轮 13 组运行时问题，以及历史索引中 33 个主题关联的 32 个测试文件。主题的 `related_issues` 是检索线索。463 条索引包含设计和需求，主题测试只验证相关行为，无法证明每个编号均有独立复现。多个条目共享同一用例时只执行一次。
+第一份清单 [historical_regression_map.json](../dev/contracts/historical_regression_map.json) 沿用已有 50 条历史记录中的后端测试，包含重启、配额、等待人工、证据有效性、任务终止、异步投递和故障注入等场景。前端引用仍由原来的前端与验收 CI 执行。第二份清单 [workflow_regressions.json](../dev/contracts/workflow_regressions.json) 记录本轮 14 组运行时问题，以及历史索引中 33 个主题关联的 32 个测试文件。主题的 `related_issues` 是检索线索。463 条索引包含设计和需求，主题测试只验证相关行为，无法证明每个编号均有独立复现。多个条目共享同一用例时只执行一次。
 
-本轮基线是 748 个去重后的后端测试函数。上面的命令和 CI 后端分片都会启用 `ANVIL_PERF=1`，包含固定历史数据集的性能测试。普通 pytest 运行继续保留仓库原有的按需性能测试设置。
+本轮基线是 771 个去重后的后端测试函数。上面的命令和 CI 后端分片都会启用 `ANVIL_PERF=1`，包含固定历史数据集的性能测试。普通 pytest 运行继续保留仓库原有的按需性能测试设置。
 
 ## 现象与复测入口
 
 | 场景 | 关键判定 | 代表文件（dev/tests） |
 |---|---|---|
+| @ 交接遇到满载 | 不消耗重试次数，空位恢复后唤醒一次。撤回、结束或已回答的消息不会被旧回调覆盖 | test_recovery_phase4.py、test_mention_delivery.py、api/test_mention_requests.py |
 | C09 父回合 idle、内存压力、子代理迟到 | 在确认有后台工作时不回收、不消耗唤醒，过期保护有界 | test_step_watchdog.py、test_subagent.py |
 | C10 同进程跨 run 恢复 | 合法接续保留原工作期限和回执归属，不同任务、步骤、进程或失效租约不继承 | test_runtime_continuity.py |
 | C10 空转、流中断、迟到成果 | 明确未执行的空转与有效工具动作分开结算，故障有界处理，旧 run 无权提交 | test_wake_accounting.py、test_workflow_incidents.py |
@@ -28,6 +29,20 @@ python dev/scripts/workflow_regressions.py
 | 角色占满、独立分支饥饿 | 派发前重新检查容量，其他可用角色仍可推进 | test_dispatch_plan.py |
 | 增量上下文、交接、管道阻塞 | 成功投递后确认交接，失败不推进游标，不影响其他角色 | test_delivery_queue.py、test_context_delivery.py、test_delivery_writer.py |
 | 跨轮次与证据错配 | 必须使用所属任务、物理执行和当前证据 | test_v189_reconciliation.py、test_slice_evidence_runtime.py |
+
+## @ 消息与并发
+
+普通 @ 发送成功后，调度器跟踪每位收件人的投递记录。角色、运行时或系统的正数并发额度用尽时，投递保持待处理，按调度周期重新检查，默认间隔 5 秒。排队不消耗失败重试次数。消息按到期时间排序，API 和调度器共用投递认领记录。认领者异常退出后，其他调度器可在 120 秒租约到期后接手。精确回复遇到权限不足或容量冲突时分别返回 403 或 409，原请求保持开放，未提交的回复不会由普通 @ 队列代发。
+
+运行时和系统统计 created、projecting 和 running。角色统计 projecting 和 running。挂起本身不占用额度，开始恢复时在同一事务内占位。默认通信预留为 0，已有步骤占用的名额会抵扣步骤预留，@ 回复和问题板交接可使用其余空位。若仍需保障高峰时的通信容量，可在「治理 → 并发与用量」调整以下设置，点击保存后生效。
+
+| 设置 | 预设值 | 作用 |
+|---|---:|---|
+| 系统并发 | 9 | 所有运行时共享的上限，收尾也受此限制 |
+| 运行时并发 | 8 | 单个运行时的常规并发上限 |
+| 通信预留 | 2 | 在系统和各运行时内优先为协作留两个位置，已运行的通信计入预留 |
+
+该预设下单个运行时最多并行 6 个普通工作流步骤，全系统最多 7 个。通信可使用其他空位。收尾沿用已有的角色与运行时额外额度，能否启动取决于当前占用及系统余量。角色上限、冻结、每日用量和运行时保护仍然有效。把通信预留设回 0 即可关闭固定预留，调整过的两个并发上限需分别恢复。
 
 ## 运行时决策
 

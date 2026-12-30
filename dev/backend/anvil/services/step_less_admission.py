@@ -247,6 +247,18 @@ def _append_wake_note(
     return True
 
 
+def reserve_resume(conn: sqlite3.Connection, run: dict) -> bool:
+    """Count a resume in the same transaction as its capacity check.
+
+    Keep the pre-transition snapshot for the resume event and failure recovery.
+    The graph accepts projecting and owns all subsequent transitions.
+    """
+    from . import runs as runs_service
+
+    return runs_service.set_status(
+        conn, run["id"], "projecting", from_statuses=("suspended",), commit=False)
+
+
 def _finish_reuse(
     conn: sqlite3.Connection,
     request: AdmissionRequest,
@@ -265,10 +277,16 @@ def _finish_reuse(
                 or (request.surface == "mention.resume"
                     and run_delivery.is_queued(conn, existing["id"]))):
             return AdmissionOutcome.deferred("target_reply_incomplete", run=existing)
+    resuming = (existing.get("status") == "suspended" and request.pump is not None
+                and request.pump_event in (None, "resume")
+                and request.surface.startswith("mention."))
+    if resuming and not reserve_resume(conn, existing):
+        return AdmissionOutcome.deferred("target_changed", run=existing)
     status = REUSED
     if _append_wake_note(conn, request, existing.get("id")):
         status = COALESCED
-    run = runs_service.get_run(conn, existing["id"]) or existing
+    # A resume callback needs the original wait kind if the pump refuses it.
+    run = existing if resuming else runs_service.get_run(conn, existing["id"]) or existing
     handled = None
     queued = False
     if request.reply is not None:
@@ -445,6 +463,7 @@ def _outcome_fields(outcome: AdmissionOutcome) -> dict:
             "reason": outcome.reason,
             "blocked_by": outcome.blocked_by,
             "outcome": outcome.outcome,
+            "facts": outcome.facts,
         }
         if outcome.run_id:
             fields["run_id"] = outcome.run_id
@@ -518,6 +537,18 @@ def _finish_admission(
             raise RuntimeError("pump returned False")
     except Exception as exc:  # noqa: BLE001 —— pump failure is an outcome
         error = exc
+    if (event == "resume" and run.get("status") == "suspended"
+            and request.surface.startswith("mention.")):
+        from . import run_delivery, runs as runs_service
+
+        # The synchronous pump hands the slot to a queued delivery or moves
+        # the run beyond projection. Release a provisional slot on a no-op
+        # or error, without racing a queue writer or rewinding a running run.
+        _begin_write(conn)
+        if not run_delivery.is_queued(conn, run["id"]):
+            runs_service.set_status(
+                conn, run["id"], "suspended", from_statuses=("projecting",),
+                suspend_kind=run.get("suspend_kind"), commit=False)
     if error is not None:
         outcome = replace(
             outcome, outcome=PUMP_FAILED, pumped=False,
@@ -604,7 +635,9 @@ def admit_and_wake(
                 decision = None
                 gate_allowed = True
                 if existing is not None:
-                    if request.gate_existing:
+                    if request.gate_existing or (
+                            existing.get("status") == "suspended"
+                            and (request.reply or request.surface.startswith("mention."))):
                         gate = governance.admission_gate(
                             conn,
                             task_dict if task_id else None,
@@ -614,6 +647,7 @@ def admit_and_wake(
                             work_class=request.work_class,
                             now=request.now,
                             surface=request.surface,
+                            communication=governance.is_communication_run(existing),
                             exclude_run_id=(request.exclude_run_id
                                             or existing.get("id")),
                             role_definitions=request.role_definitions,
@@ -645,6 +679,9 @@ def admit_and_wake(
                         work_class=request.work_class,
                         now=request.now,
                         surface=request.surface,
+                        communication=governance.is_communication_run({
+                            "stage": request.stage, "origin": request.origin,
+                            "step_id": request.step_id}),
                         exclude_run_id=request.exclude_run_id,
                         role_definitions=request.role_definitions,
                         audit=request.audit,

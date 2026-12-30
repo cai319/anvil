@@ -335,7 +335,8 @@ def create_reply_run(conn: sqlite3.Connection, *,
                      loop_item_id: str | None = None,
                      slice_id: str | None = None,
                      completion_policy: str | None = None,
-                     reuse_existing: bool = True) -> dict:
+                     reuse_existing: bool = True,
+                     commit: bool = True) -> dict:
     """Create a reply run for an explicit mention; return run + routing flags.
 
     Raises ``UnauthorizedReply`` when the target Role may not act on the target
@@ -399,6 +400,7 @@ def create_reply_run(conn: sqlite3.Connection, *,
             wake_note=message or None,
             completion_policy=completion_policy,
             reuse_existing=reuse_existing,
+            commit=commit,
             require_task=True,
             reply=step_less_admission.ReplySlotRequest(
                 source_address=source,

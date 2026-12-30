@@ -135,14 +135,10 @@ def dispatch(conn, row, payload, *, orchestrator, db_path, now):
     same created run. Once that run has advanced it owns further recovery.
     """
     delivery_id = row["id"]
-    lease = mentions._add_seconds(now, 120)
     with conn:
-        claimed = conn.execute(
-            "UPDATE mention_deliveries SET next_attempt_at=? WHERE id=? "
-            "AND state IN ('pending','notified') AND attempts=? "
-            "AND (next_attempt_at IS NULL OR next_attempt_at<=?)",
-            (lease, delivery_id, row["attempts"], now))
-        if not claimed.rowcount:
+        lease = mentions.claim_wake(conn, delivery_id, now, attempts=row["attempts"],
+                                    next_at=row["next_attempt_at"])
+        if not lease:
             return mentions.DEFERRED_OUTCOME
         row = mentions._delivery(conn, delivery_id)
         role = row["role_slug"]
@@ -170,7 +166,9 @@ def dispatch(conn, row, payload, *, orchestrator, db_path, now):
                 if outcome == mentions.UNDELIVERABLE:
                     _abandon_created(conn, previous, now)
                 return outcome
-            return mentions._defer_delivery(conn, row, reason, now)
+            return mentions._defer_delivery(
+                conn, row, reason, now,
+                capacity=mentions._capacity_blocked(admitted.as_dict()))
         run = admitted.run
         if not run or run["status"] != "created":
             if run:
@@ -187,11 +185,7 @@ def dispatch(conn, row, payload, *, orchestrator, db_path, now):
     except Exception as exc:  # transient pump failure, preserve the run binding
         error = type(exc).__name__
     with conn:
-        owned = conn.execute(
-            "UPDATE mention_deliveries SET next_attempt_at=NULL WHERE id=? "
-            "AND state IN ('pending','notified') AND next_attempt_at=?",
-            (delivery_id, lease))
-        if not owned.rowcount:
+        if not mentions.release_wake(conn, delivery_id, lease):
             return mentions.DEFERRED_OUTCOME
         if error and runs.get_run(conn, run["id"])["status"] == "created":
             outcome = mentions._fail_delivery(conn, row, error, now)

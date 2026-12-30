@@ -2,6 +2,31 @@
   "version": 1,
   "entries": [
     {
+      "id": "mention-capacity-and-reply-ownership",
+      "issue": "运行时满载导致协作消息重试耗尽。空位恢复后应按到期顺序处理，避免重复唤醒和回复冲突后错误投递。",
+      "verification": [
+        "tests/test_recovery_phase4.py::test_communication_uses_a_free_slot_when_steps_already_occupy_the_reserve",
+        "tests/test_recovery_phase4.py::test_reserved_capacity_supports_six_steps_and_two_handoffs",
+        "tests/test_claim_work_class.py::test_mention_cannot_inherit_orphan_closeout_privileges",
+        "tests/test_recovery_phase4.py::test_mention_resume_reserves_the_last_slot_before_pump",
+        "tests/test_recovery_phase4.py::test_resume_capacity_transferred_to_active_delivery",
+        "tests/test_v18x_replies.py::test_resume_complete_reply_carries_new_turn_only_once",
+        "tests/api/test_mention_wake.py::test_mention_resumes_suspended_run",
+        "tests/test_finding_delivery.py::test_review_capacity_wait_rechecks_next_tick_without_spending_attempts",
+        "tests/test_mention_delivery.py::test_abandoned_delivery_claim_expires_without_spending_a_retry",
+        "tests/test_dispatch_plan.py::test_communication_reserve_rechecked_at_commit",
+        "tests/test_dispatch_plan.py::test_communication_reserve_tracks_each_runtime_and_system",
+        "tests/api/test_m4_completion.py::test_communication_reserve_validated_with_both_limits",
+        "tests/api/test_inbox.py::test_inbox_mention_clears_when_human_replies_to_sender",
+        "tests/api/test_inbox.py::test_rejected_human_reply_preserves_request_in_inbox",
+        "tests/api/test_mention_requests.py::test_denied_request_reply_leaves_no_plain_outbox_delivery",
+        "tests/api/test_mention_requests.py::test_request_reply_failed_settlement_rolls_back_before_pump",
+        "tests/test_mention_delivery.py::test_concurrent_outbox_wake_respects_withdrawal",
+        "tests/test_mention_delivery.py::test_outbox_due_retry_precedes_new_arrivals",
+        "tests/api/test_task_mention_multi.py::test_api_wake_and_scheduler_share_one_delivery_claim"
+      ]
+    },
+    {
       "id": "C09-background-idle-rss",
       "issue": "父回合空闲后仍有慢子代理，进程被错误回收或消耗唤醒预算。仅可由当前执行下有效的活动证据延长等待。",
       "verification": [

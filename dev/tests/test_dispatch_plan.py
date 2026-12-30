@@ -224,6 +224,82 @@ def test_resource_pool_and_system_capacity_are_respected(tmp_path, monkeypatch):
         harness.close()
 
 
+@pytest.mark.parametrize("pool", ["runtime", "system"])
+def test_communication_reserve_rechecked_at_commit(tmp_path, monkeypatch, pool):
+    from anvil.services import governance
+
+    harness = ScenarioHarness(tmp_path, monkeypatch)
+    try:
+        conn = harness.conn
+        wid = harness.create_workflow(harness.create_task(), {"steps": [
+            {"id": "D", "title": "dev", "role": "developer"},
+            {"id": "Q", "title": "qa", "role": "tester"},
+        ]})["id"]
+        governance.set_setting(conn, f"max_parallel_{pool}", 2)
+        plan = dispatch_plan.build_plan(conn, wid)
+        assert len(plan["dispatches"]) == 2
+
+        # A configuration change does not invalidate the workflow version.
+        with sqlite3.connect(harness.db_path) as writer:
+            governance.set_setting(writer, "communication_reserve", 1)
+        starter = harness.executor._starter_for(conn, wid)
+        result = dispatch_plan.commit_plan(conn, plan, starter=starter)
+        assert result.get("note") == "stale_capacity"
+        assert not leases.for_workflow(conn, wid)
+
+        fresh = dispatch_plan.build_plan(conn, wid)
+        assert len(fresh["dispatches"]) == 1
+        [blocked] = fresh["blocked"]
+        evidence = blocked["blocked"]["evidence"]
+        assert evidence["pool"] == pool and evidence["limit"] == 1
+        resources = fresh["resources"]
+        assert resources["limits"][pool] == 2
+        assert resources["limits"]["communication_reserve"] == 1
+        assert dispatch_plan.commit_plan(conn, fresh, starter=starter)["started"] == ["D"]
+    finally:
+        harness.close()
+
+
+def test_communication_reserve_tracks_each_runtime_and_system(tmp_path, monkeypatch):
+    from anvil.services import governance
+
+    harness = ScenarioHarness(tmp_path, monkeypatch, roles=("developer", "local", "remote"))
+    try:
+        conn = harness.conn
+        wid = harness.create_workflow(harness.create_task(), {"steps": [
+            {"id": "D", "title": "dev", "role": "developer"},
+        ]})["id"]
+        governance.update_limits(conn, max_parallel_runtime=2, max_parallel_system=3)
+        governance.set_setting(conn, "communication_reserve", 1)
+        other = harness.create_task("T-OTHER")
+        conn.execute("UPDATE roles SET definition_json=json_set(definition_json, "
+                     "'$.runtime.id', 'other-runtime') WHERE slug='remote'")
+        conn.executemany(
+            "INSERT INTO runs (id, role_slug, task_id, status, origin, stage, started_at) "
+            "VALUES (?, ?, ?, 'created', ?, ?, ?)",
+            [(role, role, other, origin, stage, harness.clock.now_iso())
+             for role, origin, stage in (("local", "dispatch", "work"),
+                                         ("remote", "mention", "reply"))])
+        conn.commit()
+        plan = dispatch_plan.build_plan(conn, wid)
+        # The remote reply occupies the system reserve, but not the local one.
+        assert not plan["dispatches"]
+        assert plan["resources"]["system"]["limit"] == 3
+        runtimes = plan["resources"]["runtimes"]
+        assert runtimes["fake-runtime"]["limit"] == 1
+        assert runtimes["other-runtime"]["limit"] == 2
+
+        # Both reserves are now occupied. Dispatch the remaining execution slot.
+        conn.execute("UPDATE runs SET origin='mention', stage='reply' WHERE id='local'")
+        conn.commit()
+        plan = dispatch_plan.build_plan(conn, wid)
+        assert plan["resources"]["runtimes"]["fake-runtime"]["limit"] == 2
+        starter = harness.executor._starter_for(conn, wid)
+        assert dispatch_plan.commit_plan(conn, plan, starter=starter)["started"] == ["D"]
+    finally:
+        harness.close()
+
+
 def test_retry_priority_and_lane_failure_barrier_in_plan(
         tmp_path, monkeypatch):
     from tests.runtime_model import loop_failure_definition

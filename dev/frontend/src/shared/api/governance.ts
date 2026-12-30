@@ -38,6 +38,7 @@ export const governanceApi = {
     today_total_tokens: number;
     max_parallel_system?: number;
     max_parallel_runtime?: number;
+    communication_reserve?: number;
     daily_token_budget?: number | null;
   }> => authFetch(`${BASE}/budget`).then((r) => json(r)),
   listAudit: (opts?: { limit?: number; role?: string; action?: string }): Promise<unknown[]> => {

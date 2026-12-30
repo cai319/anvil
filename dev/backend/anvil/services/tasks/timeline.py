@@ -607,7 +607,7 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
             event: str | None = None,
             question_block: mention_intent.QuestionBlock | None = None,
             answers: list[dict] | None = None,
-            free_text: str | None = None) -> dict:
+            free_text: str | None = None, commit: bool = True) -> dict:
     """向目标（如 `human`）发起 @提及。
 
     ``@human`` 默认是**仅通知**（不需要回复、不进待办）。调用方用
@@ -721,7 +721,8 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
             conn, tid, by=role, note="human_mention_reply")
     from ... import scheduler_dirty  # lazy: keeps import graph flat
     scheduler_dirty.mark_human_todo_sync(conn)
-    conn.commit()
+    if commit:
+        conn.commit()
     return get(conn, tid)
 
 # --- mention edit / withdraw (H8) ------------------------------------------

@@ -28,6 +28,7 @@ class BudgetOut(ApiModel):
     today_total_tokens: int = 0
     max_parallel_system: int | None = None
     max_parallel_runtime: int | None = None
+    communication_reserve: int = 0
     daily_token_budget: int | None = None
 
 

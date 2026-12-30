@@ -11,7 +11,7 @@ import logging
 import sqlite3
 
 from .. import config
-from ..util import jdumps, now_iso
+from ..util import jloads
 from . import context_window_policy, context_router, ledger
 from . import dispatch as dispatch_service
 from . import findings as findings_service
@@ -34,9 +34,31 @@ def _pump_callback(orchestrator, db_path: str):
         return None
 
     def _pump(run: dict, event: str):
-        orchestrator.pump(db_path, run["id"], event, {})
+        return orchestrator.pump(db_path, run["id"], event, {})
 
     return _pump
+
+
+def _audit_route(conn: sqlite3.Connection, *, task_id: str, sender: str,
+                 delivery_id: str | None, action: str, payload: dict) -> None:
+    """Only repeat a delivery's routing audit if its decision changes."""
+    try:
+        previous = None
+        if delivery_id:
+            # 同一发送者的多条消息可能交错重试，按任务索引倒查这条投递的上次决策。
+            payload = {**payload, "delivery_id": delivery_id}
+            previous = conn.execute(
+                "SELECT payload_json FROM audit WHERE task_id=? AND action=? "
+                "AND role_slug IS ? AND json_valid(payload_json) "
+                "AND json_extract(payload_json, '$.delivery_id')=? "
+                "ORDER BY id DESC LIMIT 1",
+                (task_id, action, sender, delivery_id)).fetchone()
+        if previous is None or jloads(previous["payload_json"], {}) != payload:
+            ledger.emit_audit(conn, role_slug=sender, task_id=task_id,
+                              action=action, payload=payload)
+        conn.commit()
+    except Exception:  # noqa: BLE001 —— 审计失败不阻断唤醒
+        pass
 
 
 def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
@@ -46,6 +68,7 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
                         source_run_id: str | None = None,
                         source_step_id: str | None = None,
                         request_id: str | None = None,
+                        delivery_id: str | None = None,
                         explicit_mode: str | None = None,
                         outcome: dict | None = None,
                         source_context_address: dict | None = None,
@@ -85,21 +108,14 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
             source_step_id=source_step_id, source_run_id=source_run_id,
             action_kind="mention", message=message,
             explicit_mode=explicit_mode)
-    try:
-        ledger.emit_audit(
-            conn, role_slug=sender,
-            task_id=task["id"],
-            action="context.routing",
-            payload=jdumps({
-                 "target": target, "message": message[:200],
+    # The synchronous API passes the delivery ID as its reply request ID.
+    delivery_id = delivery_id or request_id
+    _audit_route(
+        conn, task_id=task["id"], sender=sender, delivery_id=delivery_id,
+        action="context.routing",
+        payload={"target": target, "message": message[:200],
                  "source_slice_key": source_slice_key,
-                 "source_run_id": source_run_id,
-                 **decision,
-             }),
-            now=now_iso())
-        conn.commit()
-    except Exception:  # noqa: BLE001 —— 审计失败不阻断唤醒
-        pass
+                 "source_run_id": source_run_id, **decision})
 
     mode = decision.get("mode")
     # 人类/显式 dispatch 是明确意图，不受 Agent 自动路由开关限制；
@@ -134,20 +150,17 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
                                      else "created"),
                     run_id=run.get("id"), reused=bool(result.get("reused")))
             return bool(run or result.get("reused"))
+        except dispatch_service.DispatchAdmissionDenied as exc:
+            # Retain dispatch.suppressed and never bypass the gate via a reply run.
+            try:
+                conn.commit()
+            except Exception:  # noqa: BLE001
+                pass
+            _record_outcome(
+                outcome, status="blocked", reason=str(exc),
+                blocked_by=exc.admission.blocked_by, facts=exc.admission.facts)
+            return False
         except dispatch_service.DispatchError as exc:
-            if str(exc).startswith("dispatch blocked by governance"):
-                # frozen/预算/并发/配额熔断：不能退化成 reply run 绕过治理闸门。
-                # The dispatch admission gate already persisted
-                # dispatch.suppressed; commit so the audit survives when the
-                # caller treats this as no-op.
-                try:
-                    conn.commit()
-                except Exception:  # noqa: BLE001
-                    pass
-                _record_outcome(
-                    outcome, status="blocked", reason=str(exc),
-                    blocked_by="governance")
-                return False
             # 其他派遣失败（深度/权限/去重冲突）退化为本任务内的回复 run。
             mode = "new_slice"
             downgrade_reason = f"dispatch_failed: {exc}"
@@ -157,19 +170,13 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
     if downgrade_reason:
         # 首条 context.routing 审计记录的是路由决策；补一条最终生效模式，避免审计
         # 一直停留在未执行的 "dispatch"。
-        try:
-            ledger.emit_audit(
-                conn, role_slug=sender,
-                task_id=task["id"],
-                action="context.routing.downgraded",
-                payload=jdumps({"target": target, "original_mode": "dispatch",
-                         "final_mode": mode, "reason": downgrade_reason,
-                         "source_slice_key": source_slice_key,
-                         "source_run_id": source_run_id}),
-                now=now_iso())
-            conn.commit()
-        except Exception:  # noqa: BLE001 —— 审计失败不阻断唤醒
-            pass
+        _audit_route(
+            conn, task_id=task["id"], sender=sender, delivery_id=delivery_id,
+            action="context.routing.downgraded",
+            payload={"target": target, "original_mode": "dispatch",
+                     "final_mode": mode, "reason": downgrade_reason,
+                     "source_slice_key": source_slice_key,
+                     "source_run_id": source_run_id})
 
     target_task_id = decision.get("target_task_id") or task["id"]
     target_slice = decision.get("target_slice_key")
@@ -421,7 +428,7 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
             "`anvil finding complete --task $ANVIL_TASK_ID --summary \"...\"`。")
         request = step_less_admission.AdmissionRequest(
             task_id=target_task_id, role_slug=target, task=task,
-            stage=None, surface="mention.findings",
+            stage=None, surface="mention.findings", origin="findings",
             # #338: a handoff within a workflow inherits its fixed map.
             workflow_id=(wf.get("id") if wf else None),
             prompt=prompt, wake_note=reuse_note,

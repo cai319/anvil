@@ -689,3 +689,62 @@ def test_one_recipient_success_keeps_other_targets_card(conn, monkeypatch):
 
     open_todos = _open_l3(conn)
     assert {t.context["role_slug"] for t in open_todos} == {"ghost"}
+
+
+@pytest.mark.parametrize("woke", [True, False])
+def test_concurrent_outbox_wake_respects_withdrawal(conn, monkeypatch, woke):
+    from anvil.services import mention_wake
+
+    mentions.send(conn, task_id="T1", sender="pm", body="请处理", mentions=["qa"])
+    activity_id = _deliveries(conn)[0]["activity_id"]
+    attempts = []
+
+    def wake(*args, **kwargs):
+        if not attempts:
+            attempts.append("first")
+            attempts.append(_due(conn, OLD)["attempted"])
+            mentions.suppress_for_activity(conn, activity_id, by="pm")
+            conn.commit()
+        else:
+            attempts.append("duplicate")
+        return woke
+
+    monkeypatch.setattr(mention_wake, "wake_mentioned_role", wake)
+    report = _due(conn, OLD)
+    assert attempts == ["first", 0]
+    assert not report["woken"] and not report["retried"]
+    row = _deliveries(conn)[0]
+    assert row["state"] == "suppressed" and row["next_attempt_at"] is None
+    assert row["attempts"] == 0
+
+
+def test_outbox_due_retry_precedes_new_arrivals(conn, monkeypatch):
+    from anvil.services import mention_wake
+
+    calls = []
+
+    def wake(*args, **kwargs):
+        calls.append(args[5])
+        return True
+
+    monkeypatch.setattr(mention_wake, "wake_mentioned_role", wake)
+    mentions.send(conn, task_id="T1", sender="pm", body="已到期", mentions=["qa"])
+    conn.execute("UPDATE mention_deliveries SET next_attempt_at=?", (OLD,))
+    mentions.send(conn, task_id="T1", sender="pm", body="刚收到", mentions=["dev"])
+    mentions.process_due(conn, limit=1)
+    assert calls == ["已到期"]
+
+
+def test_abandoned_delivery_claim_expires_without_spending_a_retry(conn, monkeypatch):
+    from anvil.services import mention_wake
+
+    mentions.send(conn, task_id="T1", sender="pm", body="稍后处理", mentions=["qa"])
+    row = _deliveries(conn)[0]
+    lease = mentions.claim_wake(conn, row["id"], OLD)
+    conn.commit()
+    assert _due(conn, OLD)["attempted"] == 0
+    assert _deliveries(conn)[0]["attempts"] == 0
+    monkeypatch.setattr(mention_wake, "wake_mentioned_role", lambda *a, **kw: True)
+    assert _due(conn, lease)["woken"] == 1
+    assert not mentions.release_wake(conn, row["id"], lease)
+    assert _deliveries(conn)[0]["attempts"] == 1

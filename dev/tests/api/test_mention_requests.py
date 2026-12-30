@@ -327,3 +327,80 @@ async def test_multi_at_role_reply_keeps_the_human_request_open(
         assert human_request["id"] != qa_request["id"]
     finally:
         conn.close()
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+async def test_denied_request_reply_leaves_no_plain_outbox_delivery(
+        client, app, seeded, explicit, monkeypatch):
+    """A rejected slice reply cannot later wake a different task context."""
+    from anvil import config
+    from anvil.services import governance, mentions, runs
+
+    monkeypatch.setattr(config, "ROLE_SNAPSHOT_PINNING_ENABLED", False)
+    await _task(client)
+    await _task(client, "T-BUSY")
+    await _ask(client, "T-REQ", {
+        "target": "human", "message": "S1 的问题", "need_reply": True,
+        "interrupt_hints": {"irreversible": True}, "slice_id": "S1"})
+    conn = open_conn(app.state.db_path)
+    try:
+        request = _request(conn, _activity(conn, "T-REQ")["id"])
+        governance.update_limits(conn, max_parallel_system=1)
+        busy = runs.create_run(conn, "dev", "T-BUSY")
+        assert busy["status"] == "created"
+        body = {"target": "pm", "message": "同意"}
+        if explicit:
+            body["request_id"] = request["id"]
+        denied = await client.post(
+            f"{API}/tasks/T-REQ/mention", headers=human_headers(), json=body)
+        assert denied.status_code == 409, denied.text
+        assert "concurrency limit" in denied.text
+        assert _activity(conn, "T-REQ")["id"] == request["activity_id"]
+        assert _request(conn, request["activity_id"])["state"] == "pending"
+        assert runs.set_status(conn, busy["id"], "abandoned",
+                               from_statuses=("created",))
+        assert mentions.process_due(conn, orchestrator=seeded)["attempted"] == 0
+        assert not seeded.pumped
+
+        retried = await client.post(
+            f"{API}/tasks/T-REQ/mention", headers=human_headers(), json=body)
+        assert retried.status_code == 200, retried.text
+        reply = _activity(conn, "T-REQ")
+        assert reply["payload"]["request_id"] == request["id"]
+        assert _request(conn, request["activity_id"])["answered_by_activity_id"] == reply["id"]
+        assert _request(conn, reply["id"], "pm")["state"] == "woken"
+        [run] = conn.execute("SELECT * FROM runs WHERE task_id='T-REQ'").fetchall()
+        assert json.loads(run["target_context_address"])["slice_id"] == "S1"
+        assert run["reply_to"] == str(request["activity_id"])
+        assert seeded.pumped == [(run["id"], "wake", {})]
+    finally:
+        conn.close()
+
+
+async def test_request_reply_failed_settlement_rolls_back_before_pump(
+        client, app, seeded, monkeypatch):
+    from anvil import config
+    from anvil.services import mentions
+
+    monkeypatch.setattr(config, "ROLE_SNAPSHOT_PINNING_ENABLED", False)
+    await _task(client)
+    await _ask(client, "T-REQ", {
+        "target": "human", "message": "请确认", "need_reply": True,
+        "interrupt_hints": {"irreversible": True}})
+    conn = open_conn(app.state.db_path)
+    try:
+        request = _request(conn, _activity(conn, "T-REQ")["id"])
+        # Simulate a request that ceased to be open between the initial read
+        # and the transactional check at settlement.
+        monkeypatch.setattr(mentions, "settle_request", lambda *a, **kw: None)
+        reply = await client.post(
+            f"{API}/tasks/T-REQ/mention", headers=human_headers(),
+            json={"target": "pm", "message": "同意", "request_id": request["id"]})
+        assert reply.status_code == 409, reply.text
+        assert _activity(conn, "T-REQ")["id"] == request["activity_id"]
+        assert not conn.execute("SELECT 1 FROM runs WHERE task_id='T-REQ'").fetchone()
+        assert not conn.execute(
+            "SELECT 1 FROM context_slots WHERE task_id='T-REQ' AND scope='reply'").fetchone()
+        assert not seeded.pumped
+    finally:
+        conn.close()
