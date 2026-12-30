@@ -17,6 +17,8 @@
         "tests/test_dispatch_plan.py::test_communication_reserve_rechecked_at_commit",
         "tests/test_dispatch_plan.py::test_communication_reserve_tracks_each_runtime_and_system",
         "tests/api/test_m4_completion.py::test_communication_reserve_validated_with_both_limits",
+        "tests/api/test_inbox.py::test_inbox_mention_clears_when_human_replies_to_sender",
+        "tests/api/test_inbox.py::test_rejected_human_reply_preserves_request_in_inbox",
         "tests/api/test_mention_requests.py::test_denied_request_reply_leaves_no_plain_outbox_delivery",
         "tests/api/test_mention_requests.py::test_request_reply_failed_settlement_rolls_back_before_pump",
         "tests/test_mention_delivery.py::test_concurrent_outbox_wake_respects_withdrawal",
